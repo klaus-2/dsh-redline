@@ -85,6 +85,7 @@ export function fakeHostCtx(services = {}) {
   const commands = new Map();
   const listeners = new Map();
   const injects = [];
+  const effects = [];
   const resolved = { ...services };
   const toolsService = {
     register(spec) {
@@ -130,6 +131,19 @@ export function fakeHostCtx(services = {}) {
       listeners.set(event, handler);
       return () => listeners.delete(event);
     },
+    effect(callback, label) {
+      const dispose = callback();
+      const entry = { label, dispose };
+      effects.push(entry);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        const index = effects.indexOf(entry);
+        if (index !== -1) effects.splice(index, 1);
+        if (typeof dispose === "function") { try { dispose(); } catch {} }
+      };
+    },
     logger: { info() {}, warn() {}, error() {} },
     inject(deps, callback) {
       injects.push({ deps, callback });
@@ -143,7 +157,13 @@ export function fakeHostCtx(services = {}) {
     commands,
     listeners,
     injects,
+    effects,
     services: resolved,
+    dispose() {
+      for (const entry of effects.splice(0)) {
+        if (typeof entry.dispose === "function") { try { entry.dispose(); } catch {} }
+      }
+    },
     setService(name, value) {
       resolved[name] = value;
     },
