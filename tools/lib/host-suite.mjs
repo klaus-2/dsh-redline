@@ -1,5 +1,5 @@
 import { createServer, request as httpRequest } from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1553,7 +1553,7 @@ export async function runHostSuite(harness, { pluginDir }) {
         const host2 = fakeHostCtx();
         const mod1 = await import(`${moduleUrl}?reload=1`);
         const mod2 = await import(`${moduleUrl}?reload=2`);
-        const bootStatusPath = path.join(pluginDir, "boot-status.json");
+        const bootStatusPath = path.join(home, ".dsh", "redline", "boot-status.json");
         const bootPort = () => JSON.parse(readFileSync(bootStatusPath, "utf8")).port;
         const alive = async (port) => {
           try {
@@ -1578,6 +1578,56 @@ export async function runHostSuite(harness, { pluginDir }) {
         } finally {
           host1.dispose();
           host2.dispose();
+        }
+      }
+
+      harness.section("host: runtime status stays out of the package directory");
+      {
+        const { fakeHostCtx } = await import("./harness.mjs");
+        const statusDir = path.join(home, ".dsh", "redline");
+        const packageStatusPaths = [
+          path.join(pluginDir, "boot-status.json"),
+          path.join(pluginDir, "client-status.json")
+        ];
+        const packageStatusBefore = packageStatusPaths.map((file) => {
+          try {
+            const stat = statSync(file);
+            return { exists: true, mtimeMs: stat.mtimeMs };
+          } catch {
+            return { exists: false, mtimeMs: null };
+          }
+        });
+        const host = fakeHostCtx();
+        const mod = await import(`${moduleUrl}?status=1`);
+        try {
+          await mod.apply(host.ctx);
+          const pingResponse = await fetch(`${base}/.lr/client-ping`, {
+            method: "POST",
+            headers: json(),
+            body: JSON.stringify({ ok: true })
+          });
+          harness.check("the authenticated client ping is accepted", pingResponse.status === 200 && (await pingResponse.json()).ok === true);
+          await new Promise((resolve) => setTimeout(resolve, 1300));
+          const readStatus = (name) => {
+            try { return JSON.parse(readFileSync(path.join(statusDir, name), "utf8")); } catch { return null; }
+          };
+          const boot = readStatus("boot-status.json");
+          const client = readStatus("client-status.json");
+          harness.check("boot status is written under the isolated home", boot?.ok === true && typeof boot.port === "number", JSON.stringify(boot));
+          harness.check("client status is written under the isolated home", client?.ok === true, JSON.stringify(client));
+          const packageStatusAfter = packageStatusPaths.map((file) => {
+            try {
+              const stat = statSync(file);
+              return { exists: true, mtimeMs: stat.mtimeMs };
+            } catch {
+              return { exists: false, mtimeMs: null };
+            }
+          });
+          harness.check("the package directory status files are untouched",
+            JSON.stringify(packageStatusAfter) === JSON.stringify(packageStatusBefore),
+            JSON.stringify({ before: packageStatusBefore, after: packageStatusAfter }));
+        } finally {
+          host.dispose();
         }
       }
 
