@@ -1546,6 +1546,41 @@ export async function runHostSuite(harness, { pluginDir }) {
           !rebuilt.context.includes("rebuilt dois") && rebuilt.context.includes("rebuilt um"),
           JSON.stringify({ contextMatches: rebuilt.context === fresh.text, sectionsMatch: JSON.stringify(rebuilt.sections) === JSON.stringify(buildSections(fresh.blocks)) }));
       }
+      harness.section("host: reload closes the previous loopback server");
+      {
+        const { fakeHostCtx } = await import("./harness.mjs");
+        const host1 = fakeHostCtx();
+        const host2 = fakeHostCtx();
+        const mod1 = await import(`${moduleUrl}?reload=1`);
+        const mod2 = await import(`${moduleUrl}?reload=2`);
+        const bootStatusPath = path.join(pluginDir, "boot-status.json");
+        const bootPort = () => JSON.parse(readFileSync(bootStatusPath, "utf8")).port;
+        const alive = async (port) => {
+          try {
+            const response = await fetch(`http://127.0.0.1:${port}/.lr/health`, { signal: AbortSignal.timeout(1000) });
+            return response.ok;
+          } catch {
+            return false;
+          }
+        };
+        try {
+          await mod1.apply(host1.ctx);
+          const port1 = bootPort();
+          await mod2.apply(host2.ctx);
+          const port2 = bootPort();
+          harness.check("two module instances can each start a server", port1 !== port2 && await alive(port1) && await alive(port2), `${port1}/${port2}`);
+          host1.dispose();
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          harness.check("disposing the old plugin closes its server", !(await alive(port1)) && await alive(port2), `${port1}/${port2}`);
+          host2.dispose();
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          harness.check("disposing the last plugin closes its server", !(await alive(port2)), String(port2));
+        } finally {
+          host1.dispose();
+          host2.dispose();
+        }
+      }
+
     } finally {
       server.close();
     }
