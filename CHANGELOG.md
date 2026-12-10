@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Reloading the plugin no longer leaks its loopback server.** The server is registered with `ctx.effect` and closed when the plugin context is disposed, so upgrading or hot-reloading leaves only one Redline instance instead of one listener per reload. Previously each reload kept the old port alive and pages could keep writing annotations into a stale instance.
+- **The host no longer disables Redline after a restart.** Runtime status files are now written to `~/.dsh/redline/` instead of the installed package, whose contents the host fingerprints for approval. ([#13](https://github.com/klaus-2/dsh-redline/issues/13))
 
 ## [1.13.2] - 2026-12-10
 
