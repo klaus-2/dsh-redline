@@ -1,9 +1,9 @@
 {
-  "version": "1.13.2",
+  "version": "1.13.3",
   "notes": {
-    "en": "- The main toolbar and the Draw Studio bar now follow the pointer smoothly while dragging, on both standard and high-refresh displays.\n- Dragging uses a solid bar surface and returns to the glass look when released.\n- The tilt feels the same from 60 Hz to 300 Hz, and reduced motion is preserved.",
-    "pt-BR": "- A barra principal e a barra do Draw Studio agora acompanham o ponteiro sem travar ou tremer durante o arraste, inclusive em telas de alta taxa de atualização.\n- Durante o arraste as barras ficam com superfície sólida e voltam ao vidro ao soltar.\n- A inclinação continua igual de 60 Hz a 300 Hz, e o movimento reduzido é preservado.",
-    "zh-CN": "- 主工具栏和 Draw Studio 工具栏在拖动时现在能顺畅跟随指针，在高刷新率屏幕上也是如此。\n- 拖动过程中工具栏使用纯色表面，松开后恢复玻璃效果。\n- 倾斜效果在 60 Hz 到 300 Hz 下保持一致，并保留减少动态效果设置。",
-    "ru": "- Главная панель и панель Draw Studio теперь плавно следуют за указателем при перетаскивании, в том числе на экранах с высокой частотой обновления.\n- Во время перетаскивания панели становятся сплошными, а после отпускания возвращают стеклянный вид.\n- Наклон ощущается одинаково от 60 Гц до 300 Гц, а настройка уменьшенной анимации сохраняется."
+    "en": "- Restarting the DeepSeek Harness no longer disables the plugin, so it stays enabled without approving it again.\n- Reloading or updating the plugin now closes the previous local server, so only one Redline port stays open.",
+    "pt-BR": "- Reiniciar o DeepSeek Harness não desabilita mais o plugin, que continua ativo sem precisar de nova aprovação.\n- Recarregar ou atualizar o plugin fecha o servidor local anterior, mantendo só uma porta do Redline aberta.",
+    "zh-CN": "- 重启 DeepSeek Harness 后插件不再被禁用，无需重新批准即可保持启用。\n- 重新加载或更新插件时会关闭之前的本地服务器，只保留一个 Redline 端口。",
+    "ru": "- Перезапуск DeepSeek Harness больше не отключает плагин: он остаётся включённым без повторного подтверждения.\n- При перезагрузке или обновлении плагина прежний локальный сервер закрывается, и остаётся открытым только один порт Redline."
   }
 }
