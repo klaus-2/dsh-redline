@@ -2,6 +2,11 @@ import { el, clear, svgIcon } from "./dom-builder.js";
 import { formatHotkey } from "../core/hotkeys.js";
 import { createMagneticDockController } from "./magnetic-dock.js";
 import { REPRO_DURATION_PRESETS, supportsTabVideoCapture } from "../core/repro-recorder.js";
+import {
+  ZOOM_PRESETS,
+  isEnvSimActive,
+  formatSimStateSummary,
+} from "../core/state-simulator.js";
 
 export function createDock(root, { store, t, actions }) {
   const wrap = el("div", { class: "rl-dock-wrap" });
@@ -197,6 +202,7 @@ export function createDock(root, { store, t, actions }) {
 
     hudRefs = null;
     clear(ribbonSlot);
+    if (state.viewportMenuOpen) return;
 
     let tag = "";
     let hint = "";
@@ -234,14 +240,22 @@ export function createDock(root, { store, t, actions }) {
     } else if (rulerOn) {
       tag = t("ruler", "Optical Ruler");
       hint = t("hintRuler", "Hover elements to inspect Margin, Padding & Flex Gaps");
-    } else if (viewportWidth) {
-      tag = `${viewportWidth}px`;
-      hint = t("hintViewport", "Preview viewport width active");
+    } else if (isEnvSimActive(state.envSim) || viewportWidth) {
+      const simSummary = formatSimStateSummary(state.envSim);
+      const parts = [];
+      if (viewportWidth) parts.push(`${viewportWidth}px`);
+      if (simSummary) parts.push(simSummary);
+      const reflow = state.envReflow || { clippedCount: 0, horizontalOverflowPx: 0 };
+      if (reflow.clippedCount > 0) {
+        parts.push(t("simClippedShort", "{n} clipped", { n: reflow.clippedCount }));
+      }
+      tag = t("simRibbonTag", "State Sim");
+      hint = parts.join(" · ");
       extraBtn = el("button", {
         class: "rl-ribbon-action",
         type: "button",
         text: t("reset", "Reset"),
-        onClick: () => actions.setViewport(null),
+        onClick: () => actions.resetAllSimulations(),
       });
     } else {
       return;
@@ -269,45 +283,205 @@ export function createDock(root, { store, t, actions }) {
     if (!state.viewportMenuOpen || !vpAnchorBtn || magnetic.isDragging()) return;
     const rect = vpAnchorBtn.getBoundingClientRect();
     const isTop = state.settings.dock.startsWith("top");
-    const menu = el("div", { class: "rl-vp-menu" });
+    const env = state.envSim || { colorScheme: "auto", zoom: 1, textSpacing: false, reducedMotion: false };
+    const reflow = state.envReflow || { horizontalOverflowPx: 0, clippedCount: 0, clipped: [] };
+    const anySimActive = Boolean(state.viewportWidth || isEnvSimActive(env));
 
-    const presets = [
-      { label: t("viewportReset", "Full width"), width: null },
-      ...state.settings.viewportPresets.map((w) => ({
-        label:
-          w <= 430
-            ? t("vpMobile", "Mobile")
-            : w <= 840
-              ? t("vpTablet", "Tablet")
-              : w <= 1300
-                ? t("vpLaptop", "Laptop")
-                : t("vpDesktop", "Desktop"),
-        width: w,
-      })),
-    ];
+    const menu = el("div", {
+      class: "rl-vp-menu is-env-studio",
+      role: "dialog",
+      "aria-label": t("simStudioTitle", "States & WCAG Simulator"),
+    });
 
-    for (const p of presets) {
-      const selected = state.viewportWidth === p.width;
-      menu.appendChild(
-        el(
-          "button",
-          {
-            class: `rl-vp-item${selected ? " is-selected" : ""}`,
-            type: "button",
-            onClick: () => {
-              actions.setViewport(p.width);
-              store.setState({ viewportMenuOpen: false });
-            },
-          },
-          [
-            el("span", { text: p.label }),
-            el("span", { class: "rl-mono", text: p.width ? `${p.width}px` : "100%" }),
-          ]
-        )
+    // Header
+    menu.appendChild(
+      el("div", { class: "rl-env-head" }, [
+        el("span", { class: "rl-env-title", text: t("simStudioTitle", "States & WCAG Simulator") }),
+        anySimActive
+          ? el("button", {
+              class: "rl-env-reset-btn",
+              type: "button",
+              text: t("reset", "Reset"),
+              onClick: () => actions.resetAllSimulations(),
+            })
+          : null,
+      ])
+    );
+
+    // 1. Page Color Scheme (Auto | Light | Dark)
+    const schemeRow = el("div", { class: "rl-env-seg", role: "group", "aria-label": t("simColorSchemeLabel", "Page color scheme") });
+    for (const sc of [
+      { id: "auto", label: t("simSchemeAutoOpt", "Auto") },
+      { id: "light", label: t("simSchemeLight", "Light") },
+      { id: "dark", label: t("simSchemeDark", "Dark") },
+    ]) {
+      schemeRow.appendChild(
+        el("button", {
+          class: `rl-env-seg-btn${env.colorScheme === sc.id ? " is-active" : ""}`,
+          type: "button",
+          "aria-pressed": String(env.colorScheme === sc.id),
+          text: sc.label,
+          onClick: () => actions.updateEnvSim({ colorScheme: sc.id }),
+        })
       );
     }
+    const schemeMeta =
+      env.colorScheme !== "auto"
+        ? state.envSchemeRules > 0
+          ? t("simSchemeRulesApplied", "{n} native @media rule(s) active", { n: state.envSchemeRules })
+          : t("simSchemeTokenApplied", "color-scheme & root theme active")
+        : "";
+    menu.appendChild(
+      el("div", { class: "rl-env-group" }, [
+        el("div", { class: "rl-env-label-row" }, [
+          el("span", { class: "rl-env-label", text: t("simColorSchemeLabel", "Page Color Scheme") }),
+          schemeMeta ? el("span", { class: "rl-env-meta", text: schemeMeta }) : null,
+        ]),
+        schemeRow,
+      ])
+    );
 
-    const left = Math.max(10, Math.min(window.innerWidth - 220, rect.left + rect.width / 2 - 105));
+    // 2. Zoom / Resize Text (WCAG 1.4.4)
+    const zoomRow = el("div", { class: "rl-env-seg", role: "group", "aria-label": t("simZoomLabel", "Page Zoom (WCAG 1.4.4)") });
+    for (const z of ZOOM_PRESETS) {
+      zoomRow.appendChild(
+        el("button", {
+          class: `rl-env-seg-btn rl-mono${env.zoom === z ? " is-active" : ""}`,
+          type: "button",
+          "aria-pressed": String(env.zoom === z),
+          text: `${Math.round(z * 100)}%`,
+          onClick: () => actions.updateEnvSim({ zoom: z }),
+        })
+      );
+    }
+    menu.appendChild(
+      el("div", { class: "rl-env-group" }, [
+        el("div", { class: "rl-env-label-row" }, [
+          el("span", { class: "rl-env-label", text: t("simZoomLabel", "Zoom / Reflow") }),
+          el("span", { class: "rl-env-meta rl-mono", text: "WCAG 1.4.4" }),
+        ]),
+        zoomRow,
+      ])
+    );
+
+    // 3. WCAG 1.4.12 Text Spacing & Reduced Motion toggles
+    menu.appendChild(
+      el("div", { class: "rl-env-group" }, [
+        el("button", {
+          class: `rl-env-toggle-row${env.textSpacing ? " is-active" : ""}`,
+          type: "button",
+          "aria-pressed": String(Boolean(env.textSpacing)),
+          onClick: () => actions.updateEnvSim({ textSpacing: !env.textSpacing }),
+        }, [
+          el("div", { class: "rl-env-toggle-copy" }, [
+            el("span", { class: "rl-env-toggle-title", text: t("simTextSpacingTitle", "Text Spacing (WCAG 1.4.12)") }),
+            el("span", { class: "rl-env-toggle-sub rl-mono", text: "1.5× line · 0.12em · 0.16em word" }),
+          ]),
+          el("span", { class: "rl-env-switch", text: env.textSpacing ? t("toggleOn", "On") : t("toggleOff", "Off") }),
+        ]),
+        el("button", {
+          class: `rl-env-toggle-row${env.reducedMotion ? " is-active" : ""}`,
+          type: "button",
+          "aria-pressed": String(Boolean(env.reducedMotion)),
+          onClick: () => actions.updateEnvSim({ reducedMotion: !env.reducedMotion }),
+        }, [
+          el("div", { class: "rl-env-toggle-copy" }, [
+            el("span", { class: "rl-env-toggle-title", text: t("simReducedMotionTitle", "Reduced Motion") }),
+            el("span", { class: "rl-env-toggle-sub rl-mono", text: "prefers-reduced-motion: reduce" }),
+          ]),
+          el("span", { class: "rl-env-switch", text: env.reducedMotion ? t("toggleOn", "On") : t("toggleOff", "Off") }),
+        ]),
+      ])
+    );
+
+    // 4. Live Reflow & Clipping Diagnostics (when Zoom > 100%, Text Spacing, or Viewport Width active)
+    if (env.zoom > 1 || env.textSpacing || state.viewportWidth) {
+      const hasIssues = reflow.clippedCount > 0 || reflow.horizontalOverflowPx > 0;
+      const diagChildren = [
+        el("div", { class: "rl-env-diag-head" }, [
+          el("span", {
+            class: `rl-env-diag-status${hasIssues ? " is-warn" : " is-ok"}`,
+            text: hasIssues
+              ? t("simReflowIssues", "{c} clipped · {x}px horiz. overflow", {
+                  c: reflow.clippedCount,
+                  x: reflow.horizontalOverflowPx,
+                })
+              : t("simReflowClean", "Clean reflow · 0 clipped"),
+          }),
+          el("button", {
+            class: "rl-env-link-btn",
+            type: "button",
+            text: t("simOpenAudit", "A11y Audit"),
+            onClick: () => {
+              store.setState({ viewportMenuOpen: false });
+              actions.toggleMode("audit");
+            },
+          }),
+        ]),
+      ];
+      if (Array.isArray(reflow.clipped) && reflow.clipped.length > 0) {
+        const list = el("div", { class: "rl-env-clipped-list" });
+        for (const item of reflow.clipped.slice(0, 3)) {
+          list.appendChild(
+            el("button", {
+              class: "rl-env-clipped-item",
+              type: "button",
+              title: item.selector,
+              onMouseenter: () => item.element && actions.highlightElement(item.element),
+              onMouseleave: () => actions.clearHighlight(),
+              onClick: () => {
+                store.setState({ viewportMenuOpen: false });
+                if (item.element) {
+                  item.element.scrollIntoView({ behavior: "smooth", block: "center" });
+                  actions.pulseElement(item.element);
+                  actions.openStyleWorkbench(item.element);
+                }
+              },
+            }, [
+              el("span", { class: "rl-env-clipped-lbl rl-mono", text: item.label }),
+              el("span", {
+                class: "rl-env-clipped-ov rl-mono",
+                text: item.overflowY > 0 ? `+${item.overflowY}px Y` : `+${item.overflowX}px X`,
+              }),
+            ])
+          );
+        }
+        diagChildren.push(list);
+      }
+      menu.appendChild(el("div", { class: "rl-env-diag" }, diagChildren));
+    }
+
+    // 5. Responsive Viewport Width Presets
+    const vpSeg = el("div", { class: "rl-env-vp-grid", role: "group", "aria-label": t("viewportLabel", "Preview width") });
+    const presets = [
+      { label: "100%", width: null },
+      ...state.settings.viewportPresets.map((w) => ({ label: `${w}`, width: w })),
+    ];
+    for (const p of presets) {
+      const selected = state.viewportWidth === p.width;
+      vpSeg.appendChild(
+        el("button", {
+          class: `rl-env-seg-btn rl-mono${selected ? " is-active" : ""}`,
+          type: "button",
+          "aria-pressed": String(selected),
+          text: p.label,
+          onClick: () => actions.setViewport(p.width),
+        })
+      );
+    }
+    menu.appendChild(
+      el("div", { class: "rl-env-group" }, [
+        el("div", { class: "rl-env-label-row" }, [
+          el("span", { class: "rl-env-label", text: t("viewportLabel", "Preview Width") }),
+          el("span", { class: "rl-env-meta rl-mono", text: state.viewportWidth ? `${state.viewportWidth}px` : "100%" }),
+        ]),
+        vpSeg,
+      ])
+    );
+
+    const menuW = Math.min(308, window.innerWidth - 20);
+    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.left + rect.width / 2 - menuW / 2));
+    menu.style.width = `${Math.round(menuW)}px`;
     menu.style.left = `${Math.round(left)}px`;
     if (isTop) {
       menu.style.top = `${Math.round(rect.bottom + 8)}px`;
@@ -375,6 +549,10 @@ export function createDock(root, { store, t, actions }) {
       state.referenceOpen,
       state.referenceActive,
       state.referenceLocked,
+      state.envSim,
+      state.envSchemeRules,
+      state.envReflow?.clippedCount || 0,
+      state.envReflow?.horizontalOverflowPx || 0,
     ]);
     if (dockKey === lastDockRenderKey && dockEl.childElementCount > 0) {
       if (state.reproRecording && dockRecTimerEl) {
@@ -549,13 +727,24 @@ export function createDock(root, { store, t, actions }) {
           )
         : null;
 
+    const envActive = isEnvSimActive(state.envSim);
+    const vpShortTag = state.envSim?.zoom > 1
+      ? `${Math.round(state.envSim.zoom * 100)}%`
+      : state.envSim?.textSpacing
+        ? "1.4.12"
+        : state.envSim?.colorScheme && state.envSim.colorScheme !== "auto"
+          ? state.envSim.colorScheme === "dark" ? t("simSchemeDark", "Dark") : t("simSchemeLight", "Light")
+          : viewportWidth
+            ? `${viewportWidth}`
+            : "";
+
     vpAnchorBtn = toolBtn({
       icon: "viewport",
-      iconOnly: !viewportWidth,
-      label: viewportWidth ? `${viewportWidth}` : "",
-      passive: Boolean(viewportWidth || state.viewportMenuOpen),
-      title: t("viewportLabel", "Preview width"),
-      onClick: () => store.setState({ viewportMenuOpen: !store.getState().viewportMenuOpen }),
+      iconOnly: !vpShortTag,
+      label: vpShortTag,
+      passive: Boolean(viewportWidth || envActive || state.viewportMenuOpen),
+      title: `${t("simStudioTitle", "States & WCAG Simulator")} (${formatHotkey(hk.states || "s")})`,
+      onClick: () => actions.toggleEnvMenu(),
     });
 
     const themeIcon =

@@ -27,6 +27,68 @@
     --accent-emerald: #15803d;
     --accent-sky: #0369a1;
     --shadow-soft: 0 10px 30px -12px rgba(17, 20, 28, 0.1), 0 2px 8px -2px rgba(17, 20, 28, 0.05);
+    --topbar-bg: rgba(246, 244, 239, 0.88);
+    --dot-color: rgba(20, 22, 27, 0.055);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-lr-page-scheme="light"]) {
+      --canvas-bg: #0e1015;
+      --surface-card: #161922;
+      --surface-subtle: #1e222e;
+      --line-hair: rgba(255, 255, 255, 0.1);
+      --line-strong: rgba(255, 255, 255, 0.2);
+      --ink-primary: #f1f3f7;
+      --ink-secondary: #adb4c3;
+      --ink-muted: #848c9e;
+      --brand-vermilion: #f04d3a;
+      --brand-vermilion-dark: #d93c2a;
+      --accent-amber: #f59e0b;
+      --accent-emerald: #22c55e;
+      --accent-sky: #38bdf8;
+      --shadow-soft: 0 14px 36px -14px rgba(0, 0, 0, 0.55), 0 2px 10px -2px rgba(0, 0, 0, 0.35);
+      --topbar-bg: rgba(14, 16, 21, 0.86);
+      --dot-color: rgba(255, 255, 255, 0.06);
+    }
+  }
+
+  html[data-lr-page-scheme="dark"],
+  html.dark {
+    --canvas-bg: #0e1015;
+    --surface-card: #161922;
+    --surface-subtle: #1e222e;
+    --line-hair: rgba(255, 255, 255, 0.1);
+    --line-strong: rgba(255, 255, 255, 0.2);
+    --ink-primary: #f1f3f7;
+    --ink-secondary: #adb4c3;
+    --ink-muted: #848c9e;
+    --brand-vermilion: #f04d3a;
+    --brand-vermilion-dark: #d93c2a;
+    --accent-amber: #f59e0b;
+    --accent-emerald: #22c55e;
+    --accent-sky: #38bdf8;
+    --shadow-soft: 0 14px 36px -14px rgba(0, 0, 0, 0.55), 0 2px 10px -2px rgba(0, 0, 0, 0.35);
+    --topbar-bg: rgba(14, 16, 21, 0.86);
+    --dot-color: rgba(255, 255, 255, 0.06);
+  }
+
+  html[data-lr-page-scheme="light"] {
+    --canvas-bg: #f6f4ef;
+    --surface-card: #ffffff;
+    --surface-subtle: #edeae2;
+    --line-hair: rgba(20, 22, 27, 0.1);
+    --line-strong: rgba(20, 22, 27, 0.2);
+    --ink-primary: #14161b;
+    --ink-secondary: #535865;
+    --ink-muted: #767d8b;
+    --brand-vermilion: #c81424;
+    --brand-vermilion-dark: #a60e1c;
+    --accent-amber: #b45309;
+    --accent-emerald: #15803d;
+    --accent-sky: #0369a1;
+    --shadow-soft: 0 10px 30px -12px rgba(17, 20, 28, 0.1), 0 2px 8px -2px rgba(17, 20, 28, 0.05);
+    --topbar-bg: rgba(246, 244, 239, 0.88);
+    --dot-color: rgba(20, 22, 27, 0.055);
   }
 
   * { box-sizing: border-box; margin: 0; }
@@ -40,8 +102,9 @@
     min-height: 100vh;
     padding-bottom: 120px;
     overflow-x: clip;
-    background-image: radial-gradient(rgba(20, 22, 27, 0.055) 1px, transparent 0);
+    background-image: radial-gradient(var(--dot-color) 1px, transparent 0);
     background-size: 24px 24px;
+    transition: background-color 160ms ease, color 160ms ease;
   }
 
   /* Strict 3-Zone Top Bar */
@@ -50,7 +113,7 @@
     top: 0;
     z-index: 30;
     height: 60px;
-    background: rgba(246, 244, 239, 0.88);
+    background: var(--topbar-bg);
     backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--line-hair);
   }
@@ -196,6 +259,19 @@
     transition: background 150ms ease, transform 120ms ease;
   }
   .btn-primary:hover { background: var(--brand-vermilion-dark); }
+  .btn-primary:focus-visible {
+    outline: 3px solid var(--brand-vermilion);
+    outline-offset: 3px;
+  }
+  .btn-primary:active {
+    transform: translateY(1px) scale(0.98);
+    background: #8f0c18;
+  }
+  .btn-primary:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    filter: grayscale(0.45);
+  }
   .btn-secondary {
     height: 40px;
     padding: 0 15px;
@@ -207,9 +283,22 @@
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    transition: border-color 140ms ease, background 140ms ease;
+    transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
   }
   .btn-secondary:hover { border-color: var(--ink-primary); background: var(--surface-subtle); }
+  .btn-secondary:focus-visible {
+    outline: 3px solid var(--brand-vermilion);
+    outline-offset: 2px;
+    border-color: var(--brand-vermilion);
+  }
+  .btn-secondary:active {
+    transform: translateY(1px) scale(0.985);
+    background: var(--surface-subtle);
+  }
+  .btn-secondary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 
   .install-card {
     min-width: 0;
@@ -445,6 +534,26 @@
     background: #14161b;
     box-shadow: 0 8px 20px rgba(20, 22, 27, 0.25);
   }
+  .upgrade-btn:focus-visible {
+    outline: 3px solid var(--brand-vermilion);
+    outline-offset: 3px;
+    box-shadow: 0 0 0 6px rgba(200, 20, 36, 0.18);
+  }
+  .upgrade-btn:active {
+    transform: translateY(1px) scale(0.975);
+    background: #8f0c18;
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35);
+  }
+  .upgrade-btn:disabled,
+  .upgrade-btn[aria-disabled="true"] {
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+    border: 1px solid var(--line-strong);
+    opacity: 0.68;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+  }
   .workspace-head-row {
     display: flex;
     align-items: flex-end;
@@ -479,11 +588,22 @@
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
   }
   .patch-sim-btn:hover {
     border-color: var(--brand-vermilion);
     color: var(--brand-vermilion);
+  }
+  .patch-sim-btn:focus-visible {
+    outline: 2.5px solid var(--brand-vermilion);
+    outline-offset: 2px;
+  }
+  .patch-sim-btn:active {
+    transform: scale(0.98);
+  }
+  .patch-sim-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
   .patch-sim-btn.is-applied {
     background: #15803d;
@@ -547,7 +667,7 @@
   /* A11y QA Lab (Intentional Review Targets for Live Audit) */
   .qa-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
   }
   .qa-card {
@@ -566,6 +686,23 @@
     background: #ffffff;
     font-size: 13.5px;
     line-height: 1.5;
+  }
+  html[data-lr-page-scheme="dark"] .qa-low-contrast,
+  html.dark .qa-low-contrast {
+    color: #4b5263;
+    background: #161922;
+  }
+  /* Intentional fixed-height clipping target for WCAG 1.4.4 (Zoom 200%) & 1.4.12 (Text Spacing) */
+  .qa-clip-box {
+    height: 50px;
+    overflow: hidden;
+    padding: 8px 11px;
+    border-radius: 9px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line-hair);
+    color: var(--ink-secondary);
+    font-size: 13px;
+    line-height: 1.3;
   }
   /* Intentional compact tap-target button for A11y Audit demo */
   .qa-tiny-btn {
@@ -857,6 +994,7 @@
         <p>Pin an element, then simulate an agent patch &amp; reload to inspect the live Before / After visual diff.</p>
       </div>
       <div class="patch-sim-actions">
+        <button class="patch-sim-btn" id="launch-state-sim" type="button">States &amp; WCAG (S)</button>
         <button class="patch-sim-btn" id="launch-reference-spec" type="button">Overlay Figma Spec (O)</button>
         <button class="patch-sim-btn" id="simulate-agent-patch" type="button">Simulate Agent Patch &amp; Reload</button>
       </div>
@@ -891,7 +1029,7 @@
 
         <div class="plan-cta-row">
           <button class="upgrade-btn" id="hero-cta-btn" data-testid="upgrade-workspace-btn" type="button">Upgrade Workspace</button>
-          <span style="font-size: 13px; color: var(--ink-muted);">Hover or force :hover in Style Workbench</span>
+          <span style="font-size: 13px; color: var(--ink-muted);">Force :hover, :focus-visible, :active &amp; :disabled in Style Workbench</span>
         </div>
       </article>
 
@@ -984,8 +1122,8 @@
 
   <section id="a11y-lab">
     <div class="section-head">
-      <h2>Live A11y Audit Lab</h2>
-      <p>Open A11y Audit (A) to automatically detect and 1-click fix these 3 intentional QA targets.</p>
+      <h2>Live A11y &amp; WCAG Reflow Lab</h2>
+      <p>Open A11y Audit (A) or States &amp; WCAG (S) to detect low contrast, missing alt text, tap targets, and WCAG 1.4.4 / 1.4.12 text clipping.</p>
     </div>
 
     <div class="qa-grid">
@@ -1012,6 +1150,13 @@
           <span style="font-size: 13px; color: var(--ink-secondary);">24×24px control below 44px touch guideline.</span>
         </div>
       </div>
+
+      <div class="qa-card">
+        <h3>Fixed-Height Clipping (WCAG 1.4.4 / 1.4.12)</h3>
+        <div class="qa-clip-box" id="wcag-clip-box" data-testid="wcag-clip-target">
+          Fits cleanly at 100% scale, but clips vertically when Zoom 200% or WCAG 1.4.12 Text Spacing expands line-height to 1.5×.
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1026,6 +1171,7 @@
       <div class="key-item"><span>Bug Micro-Repro</span><kbd>B</kbd></div>
       <div class="key-item"><span>Figma Reference Overlay</span><kbd>O</kbd></div>
       <div class="key-item"><span>Style Workbench</span><kbd>V</kbd></div>
+      <div class="key-item"><span>States &amp; WCAG 200%</span><kbd>S</kbd></div>
       <div class="key-item"><span>Vector Draw Studio</span><kbd>D</kbd></div>
       <div class="key-item"><span>Multi-Element Group</span><kbd>G</kbd></div>
       <div class="key-item"><span>Optical Ruler</span><kbd>R</kbd></div>
@@ -1204,6 +1350,12 @@
     document.getElementById("launch-tour-section").addEventListener("click", () => {
       window.__LR_OVERLAY__?.openTour?.(0);
     });
+    const stateSimBtn = document.getElementById("launch-state-sim");
+    if (stateSimBtn) {
+      stateSimBtn.addEventListener("click", () => {
+        window.__LR_OVERLAY__?.actions?.toggleEnvMenu?.();
+      });
+    }
 
     // Built-in crisp Figma design spec mockups for Onion-Skin / Diff / Split inspection
     (function setupReferenceOverlaySpecs() {

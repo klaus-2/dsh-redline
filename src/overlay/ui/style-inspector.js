@@ -5,7 +5,6 @@ import { placePopover, roundPx } from "../core/geometry.js";
 import { parseColor, hexOf } from "../core/color-a11y.js";
 import {
   FONT_OPTIONS,
-  FORCE_STATE_CLASSES,
   parseNumeric,
   formatNumeric,
   rootFontSizePx,
@@ -18,56 +17,27 @@ import {
   serializeSimpleTransform,
   collectCustomProps,
   createLivePatch,
-  buildForceRules,
   createHistoryStack,
 } from "../core/css-engine.js";
+import {
+  INTERACTIVE_STATES,
+  createElementStateController,
+  buildPinSimState,
+  formatSimStateSummary,
+} from "../core/state-simulator.js";
 
-export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) {
+export function createStyleInspector(root, { t, onConfirm, onCancel, onToast, getEnvSim, onUpdateEnvSim }) {
   let card = null;
   let cleanupDrag = null;
   let livePatch = null;
-  let forceStyleEl = null;
   let activeTarget = null;
-  let activeStates = new Set();
-
-  function clearForceStates() {
-    if (activeTarget) {
-      for (const cls of Object.values(FORCE_STATE_CLASSES)) {
-        activeTarget.classList.remove(cls);
-      }
-    }
-    if (forceStyleEl) {
-      forceStyleEl.remove();
-      forceStyleEl = null;
-    }
-    activeStates.clear();
-  }
-
-  function syncForceStates() {
-    if (!activeTarget) return;
-    for (const [key, cls] of Object.entries(FORCE_STATE_CLASSES)) {
-      activeTarget.classList.toggle(cls, activeStates.has(key));
-    }
-    if (forceStyleEl) {
-      forceStyleEl.remove();
-      forceStyleEl = null;
-    }
-    const list = Array.from(activeStates);
-    if (!list.length) return;
-    const css = buildForceRules(activeTarget, list);
-    if (css) {
-      forceStyleEl = document.createElement("style");
-      forceStyleEl.dataset.rlForce = "1";
-      forceStyleEl.textContent = css;
-      document.head.appendChild(forceStyleEl);
-    }
-  }
+  const stateCtrl = createElementStateController(document);
 
   function close(revert = true) {
     if (revert && livePatch) {
       livePatch.revert();
     }
-    clearForceStates();
+    stateCtrl.clear();
     if (cleanupDrag) {
       cleanupDrag();
       cleanupDrag = null;
@@ -84,6 +54,7 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
     close(true);
     if (!target || target.nodeType !== 1) return;
     activeTarget = target;
+    stateCtrl.setTarget(target);
     livePatch = createLivePatch(target);
     const history = createHistoryStack(livePatch.snapshot());
     const tokens = collectCustomProps(target);
@@ -192,19 +163,63 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
       ]),
     ]);
 
-    // Toolbar: Force States + px/rem toggle
-    const forceWrap = el("div", { class: "rl-seg-sm" });
+    // Toolbar: Complete Interactive States (:hover, :focus, :focus-visible, :active, :disabled) + px/rem toggle
+    const forceWrap = el("div", {
+      class: "rl-seg-sm rl-state-seg",
+      role: "group",
+      "aria-label": t("simStatesAria", "Force interactive states"),
+    });
+    const stateDiagEl = el("div", { class: "rl-state-diag", style: { display: "none" } });
+
+    function updateStateDiagnostics() {
+      const report = stateCtrl.getReport();
+      if (!report.states.length) {
+        stateDiagEl.style.display = "none";
+        clear(stateDiagEl);
+        return;
+      }
+      stateDiagEl.style.display = "flex";
+      clear(stateDiagEl);
+      const ruleText =
+        report.totalRules > 0
+          ? t("simMatchedRules", "{n} CSS rule(s) matched", { n: report.totalRules })
+          : t("simNoMatchedRules", "0 CSS rules matched");
+      stateDiagEl.appendChild(el("span", { class: "rl-mono", text: ruleText }));
+      if (report.focusRing) {
+        if (report.focusRing.hasVisibleRing) {
+          stateDiagEl.appendChild(
+            el("span", {
+              class: "rl-state-ok",
+              text: `· ${t("simFocusRingOk", "Focus ring")} (${report.focusRing.reason})`,
+            })
+          );
+        } else {
+          stateDiagEl.appendChild(
+            el("span", {
+              class: "rl-state-warn",
+              text: `· ${t("simFocusRingMissing", "No visible focus ring (WCAG 2.4.7)")}`,
+            })
+          );
+        }
+      }
+    }
+
     const stateBtns = {};
-    for (const st of ["hover", "focus", "active"]) {
+    for (const st of INTERACTIVE_STATES) {
+      const shortLabel = st === "focus-visible" ? ":focus-vis" : `:${st}`;
       const b = el("button", {
         class: "rl-seg-btn",
         type: "button",
-        text: `:${st}`,
+        title: `:${st}`,
+        "aria-label": t("simForceStateAria", "Force :{state} state", { state: st }),
+        "aria-pressed": "false",
+        text: shortLabel,
         onClick: () => {
-          if (activeStates.has(st)) activeStates.delete(st);
-          else activeStates.add(st);
-          b.classList.toggle("is-active", activeStates.has(st));
-          syncForceStates();
+          stateCtrl.toggle(st);
+          const isOn = stateCtrl.has(st);
+          b.classList.toggle("is-active", isOn);
+          b.setAttribute("aria-pressed", String(isOn));
+          updateStateDiagnostics();
           renderBody();
         },
       });
@@ -238,7 +253,73 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
     unitWrap.appendChild(pxBtn);
     unitWrap.appendChild(remBtn);
 
-    const toolbar = el("div", { class: "rl-insp-toolbar" }, [forceWrap, unitWrap]);
+    // Quick Page Environment Toggles (Dark/Light, Zoom 200%, WCAG 1.4.12 Text Spacing)
+    const envQuickBar = el("div", { class: "rl-env-quick-bar" });
+    function syncEnvQuickButtons() {
+      if (!getEnvSim || !onUpdateEnvSim) {
+        envQuickBar.style.display = "none";
+        return;
+      }
+      clear(envQuickBar);
+      const env = getEnvSim();
+      const mkQuick = (label, active, title, onClick) =>
+        el("button", {
+          class: `rl-env-pill-btn${active ? " is-active" : ""}`,
+          type: "button",
+          title,
+          "aria-pressed": String(Boolean(active)),
+          text: label,
+          onClick: () => {
+            onClick();
+            syncEnvQuickButtons();
+            renderBody();
+          },
+        });
+
+      envQuickBar.appendChild(
+        mkQuick(
+          env.colorScheme === "dark"
+            ? t("simSchemeDark", "Dark")
+            : env.colorScheme === "light"
+              ? t("simSchemeLight", "Light")
+              : t("simSchemeAuto", "Dark/Light"),
+          env.colorScheme !== "auto",
+          t("simSchemeCycleHint", "Cycle page color scheme (Auto → Dark → Light)"),
+          () => {
+            const next = env.colorScheme === "auto" ? "dark" : env.colorScheme === "dark" ? "light" : "auto";
+            onUpdateEnvSim({ colorScheme: next });
+          }
+        )
+      );
+      envQuickBar.appendChild(
+        mkQuick(
+          env.zoom === 2 ? "200%" : env.zoom === 1.5 ? "150%" : t("simZoom200Short", "Zoom 200%"),
+          env.zoom > 1,
+          t("simZoomHint", "Test WCAG 1.4.4 Resize Text / Zoom 200%"),
+          () => {
+            const nextZoom = env.zoom === 1 ? 2 : env.zoom === 2 ? 1.5 : 1;
+            onUpdateEnvSim({ zoom: nextZoom });
+          }
+        )
+      );
+      envQuickBar.appendChild(
+        mkQuick(
+          t("simTextSpacingShort", "WCAG 1.4.12"),
+          env.textSpacing,
+          t("simTextSpacingHint", "Test WCAG 1.4.12 Text Spacing (1.5× line, 0.12em letter, 0.16em word)"),
+          () => {
+            onUpdateEnvSim({ textSpacing: !env.textSpacing });
+          }
+        )
+      );
+    }
+    syncEnvQuickButtons();
+
+    const toolbar = el("div", { class: "rl-insp-toolbar is-stacked" }, [
+      forceWrap,
+      stateDiagEl,
+      el("div", { class: "rl-insp-toolbar-row" }, [envQuickBar, unitWrap]),
+    ]);
 
     // 3-Tab Switcher
     const tabBtns = {};
@@ -297,19 +378,27 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
       onClick: () => {
         const changes = livePatch.diff();
         const edits = livePatch.editsObject();
+        const forcedStates = stateCtrl.getStates();
+        const envSim = typeof getEnvSim === "function" ? getEnvSim() : null;
+        const simState = buildPinSimState({ forcedStates, envSim });
+        const stateSummary = simState ? formatSimStateSummary(simState) : "";
         const rect = activeTarget.getBoundingClientRect();
         const payload = {
           kind: "style",
           target: activeTarget,
           selector: cssPath(activeTarget),
+          pseudo: forcedStates.length === 1 ? `:${forcedStates[0]}` : "",
           label,
           component: source?.component || null,
           source,
+          simState,
           comment:
             noteText.trim() ||
             (changes.length
               ? t("styleAdjustedComment", "Adjusted {n} style property(ies)", { n: changes.length })
-              : t("styleInspectionNote", "Style inspection note")),
+              : stateSummary
+                ? t("styleStateNote", "State inspection ({state})", { state: stateSummary })
+                : t("styleInspectionNote", "Style inspection note")),
           changes,
           edits,
           relX: 0.92,

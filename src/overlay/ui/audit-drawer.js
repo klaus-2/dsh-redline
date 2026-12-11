@@ -9,6 +9,7 @@ const CHECK_TITLE_KEYS = {
   name: ["auditCheckName", "Missing accessible name"],
   targetSize: ["auditCheckTargetSize", "Undersized touch target"],
   overflow: ["auditCheckOverflow", "Horizontal overflow"],
+  textClipping: ["auditCheckClipping", "Text clipped (WCAG 1.4.4 / 1.4.12)"],
 };
 
 export function createAuditDrawer(root, { store, t, actions }) {
@@ -128,7 +129,9 @@ export function createAuditDrawer(root, { store, t, actions }) {
     const groupedArr = groupAuditFindings(findings);
     const byCheck = Object.fromEntries(groupedArr.map((g) => [g.check, g.items]));
     const filter = state.auditFilter || "all";
-    const visible = filter === "all" ? findings : byCheck[filter] || [];
+    const overflowAndClip = [...(byCheck.overflow || []), ...(byCheck.textClipping || [])];
+    const visible =
+      filter === "all" ? findings : filter === "overflow" ? overflowAndClip : byCheck[filter] || [];
 
     const head = el("div", { class: "rl-drawer-head" }, [
       el("div", { class: "rl-drawer-title" }, [
@@ -169,7 +172,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
       catTab("contrast", t("a11yAuditGroupContrast", "Contrast"), (byCheck.contrast || []).length, filter),
       catTab("alt", t("auditTabAlt", "Alt"), (byCheck.alt || []).length, filter),
       catTab("targetSize", t("auditTabTarget", "Target"), (byCheck.targetSize || []).length, filter),
-      catTab("overflow", t("auditTabOverflow", "Overflow"), (byCheck.overflow || []).length, filter),
+      catTab("overflow", t("auditTabOverflow", "Overflow"), overflowAndClip.length, filter),
     ]);
 
     const body = el("div", { class: "rl-drawer-body" });

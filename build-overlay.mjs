@@ -14,6 +14,7 @@ const MODULES = [
   "core/geometry.js",
   "core/color-a11y.js",
   "core/css-engine.js",
+  "core/state-simulator.js",
   "core/draw-engine.js",
   "core/capture.js",
   "core/repro-recorder.js",

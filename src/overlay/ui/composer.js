@@ -6,6 +6,7 @@ import { decodePastedImage } from "../core/capture.js";
 import { dictateLocale } from "../core/i18n.js";
 import { releaseReproMedia } from "../core/repro-recorder.js";
 import { formatReferenceDeltaSummary } from "../core/reference-overlay.js";
+import { formatSimStateSummary } from "../core/state-simulator.js";
 import { buildReproCard } from "./repro-card.js";
 
 const MAX_CHARS = 300;
@@ -17,7 +18,7 @@ const QUICK_TEMPLATE_DEFS = [
   { id: "responsive", labelKey: "tmplMobileLabel", fallbackLabel: "Mobile wrap", textKey: "tmplMobileText", fallbackText: "Check mobile wrapping and prevent horizontal overflow." },
 ];
 
-export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepro, onCopyTrace, onHighlightSelector, onClearHighlight }) {
+export function createComposer(root, { t, lang, getSimState, onSubmit, onCancel, onRecordRepro, onCopyTrace, onHighlightSelector, onClearHighlight }) {
   let card = null;
   let cleanupDrag = null;
   let recognition = null;
@@ -69,6 +70,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
     let attachment = null;
     let attachedRepro = repro || null;
     let attachedReference = reference || null;
+    let attachedSimState = typeof getSimState === "function" ? getSimState() : null;
 
     card = el("section", { class: "rl-card", role: "dialog", "aria-label": t("composerTitle", "New Redline Note") });
 
@@ -222,8 +224,29 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
     const refSlot = el("div");
     body.appendChild(refSlot);
 
+    const simSlot = el("div");
+    body.appendChild(simSlot);
+
     const reproSlot = el("div");
     body.appendChild(reproSlot);
+
+    function renderSimStrip() {
+      clear(simSlot);
+      const summary = formatSimStateSummary(attachedSimState);
+      if (!summary) return;
+      simSlot.appendChild(
+        el("div", { class: "rl-sim-pin-strip" }, [
+          el("div", { class: "rl-sim-pin-strip-head" }, [
+            svgIcon("viewport", 12),
+            el("span", { text: t("simPinContextLabel", "Simulated State") }),
+          ]),
+          el("div", {
+            class: "rl-sim-pin-strip-meta rl-mono",
+            text: summary,
+          }),
+        ])
+      );
+    }
 
     function renderReferenceStrip() {
       clear(refSlot);
@@ -437,6 +460,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
         thumb: attachment ? attachment.thumbUrl : null,
         repro: attachedRepro || null,
         reference: attachedReference || null,
+        simState: attachedSimState || null,
         relX,
         relY,
         pageX: Math.round((clickPoint?.x ?? rect.right) + (window.scrollX || 0)),
@@ -480,11 +504,13 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
       updateCharMeter();
     }
     renderReferenceStrip();
+    renderSimStrip();
     renderRepro();
 
+    const hasExtraStrip = Boolean(attachedReference || attachedSimState);
     const cardW = attachedRepro ? 396 : 356;
     const cardMaxH = Math.min(
-      attachedRepro ? 536 : attachedReference ? 468 : 380,
+      attachedRepro ? 536 : hasExtraStrip ? 476 : 380,
       Math.max(300, window.innerHeight - 118)
     );
     const pos = placePopover(

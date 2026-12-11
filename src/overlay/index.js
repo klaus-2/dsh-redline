@@ -33,6 +33,13 @@ import { createDrawStudio } from "./ui/draw-studio.js";
 import { createVisualDiff } from "./ui/visual-diff.js";
 import { createReferenceOverlay } from "./ui/reference-overlay.js";
 import { serializeReferenceForTransport } from "./core/reference-overlay.js";
+import {
+  DEFAULT_ENV_SIM,
+  createPageEnvController,
+  buildPinSimState,
+  serializeSimStateForTransport,
+  isEnvSimActive,
+} from "./core/state-simulator.js";
 
 const THEMES = ["dark", "light", "hc"];
 
@@ -108,6 +115,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   let pendingStyleBaselineTarget = null;
   let baselineSavedInSession = false;
   const reproRecorder = createReproRecorder();
+  const pageEnv = createPageEnvController(document);
+  let reflowScanRaf = 0;
   let pendingReproContext = null;
 
   const toasts = createToastManager(root);
@@ -157,6 +166,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         screenshot: p.screenshot || p.attachment || null,
         repro: p.repro ? serializeReproForTransport(p.repro) : null,
         reference: p.reference ? serializeReferenceForTransport(p.reference) : null,
+        simState: p.simState ? serializeSimStateForTransport(p.simState) : null,
         createdAt: p.createdAt,
       })),
     };
@@ -243,6 +253,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       screenshot: draft.attachment || null,
       repro: draft.repro || null,
       reference: draft.reference || null,
+      simState:
+        draft.simState !== undefined
+          ? draft.simState
+          : buildPinSimState({
+              envSim: store.getState().envSim,
+              reflow: store.getState().envReflow,
+            }),
       resolved: false,
       relX: draft.relX ?? 0.92,
       relY: draft.relY ?? 0.14,
@@ -277,6 +294,31 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     return pin;
   }
 
+  function scheduleReflowScan() {
+    if (reflowScanRaf) cancelAnimationFrame(reflowScanRaf);
+    reflowScanRaf = requestAnimationFrame(() => {
+      reflowScanRaf = 0;
+      const st = store.getState();
+      if (isEnvSimActive(st.envSim) || st.viewportWidth) {
+        store.setState({ envReflow: pageEnv.scanReflow() });
+      } else if (st.envReflow.clippedCount > 0 || st.envReflow.horizontalOverflowPx > 0) {
+        store.setState({ envReflow: { horizontalOverflowPx: 0, clippedCount: 0, clipped: [] } });
+      }
+    });
+  }
+
+  function applyEnvSim(patch) {
+    const prev = store.getState().envSim || DEFAULT_ENV_SIM;
+    const next = { ...prev, ...(patch && typeof patch === "object" ? patch : {}) };
+    const result = pageEnv.apply(next);
+    store.setState({
+      envSim: result.env,
+      envSchemeRules: result.schemeRulesMatched,
+    });
+    scheduleReflowScan();
+    return result;
+  }
+
   function applyViewportWidth(width) {
     store.setState({ viewportWidth: width });
     if (width) {
@@ -290,11 +332,17 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       document.documentElement.style.marginInline = "";
       document.documentElement.style.boxShadow = "";
     }
+    scheduleReflowScan();
   }
 
   const composer = createComposer(root, {
     t,
     lang: () => t.getLang(),
+    getSimState: () =>
+      buildPinSimState({
+        envSim: store.getState().envSim,
+        reflow: store.getState().envReflow,
+      }),
     onSubmit: async (payload) => {
       store.setState({ mode: "idle", groupSelection: [], pendingRepro: null });
       reticle.renderGroupSelection([]);
@@ -322,6 +370,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   const styleInspector = createStyleInspector(root, {
     t,
     onToast: (msg) => toasts.show(msg),
+    getEnvSim: () => store.getState().envSim,
+    onUpdateEnvSim: (patch) => applyEnvSim(patch),
     onConfirm: async (payload) => {
       store.setState({ mode: "idle" });
       reticle.hide();
@@ -627,6 +677,19 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     },
     setViewport(width) {
       applyViewportWidth(width);
+    },
+    toggleEnvMenu() {
+      const next = !store.getState().viewportMenuOpen;
+      store.setState({ viewportMenuOpen: next });
+      if (next) scheduleReflowScan();
+    },
+    updateEnvSim(patch) {
+      applyEnvSim(patch);
+    },
+    resetAllSimulations() {
+      applyViewportWidth(null);
+      applyEnvSim(DEFAULT_ENV_SIM);
+      toasts.show(t("simResetToast", "Page state simulations reset"));
     },
     cycleTheme() {
       const cur = store.getState().settings.theme;
@@ -1106,6 +1169,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     } else if (hotkeyMatches(ev, hk.reference || "o")) {
       ev.preventDefault();
       actions.toggleReferenceOverlay();
+    } else if (hotkeyMatches(ev, hk.states || "s")) {
+      ev.preventDefault();
+      actions.toggleEnvMenu();
     } else if (hotkeyMatches(ev, hk.comment)) {
       ev.preventDefault();
       actions.toggleMode("comment");
@@ -1306,6 +1372,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     visualDiff,
     reproRecorder,
     referenceOverlay,
+    pageEnv,
     applySettings: applyExternalSettings,
     syncSettings: () => syncStateFromBridge(),
     openTour: (chapterIdx = 0) => {
@@ -1313,6 +1380,11 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       tour.open(chapterIdx);
     },
     destroy() {
+      if (reflowScanRaf) {
+        cancelAnimationFrame(reflowScanRaf);
+        reflowScanRaf = 0;
+      }
+      pageEnv.destroy();
       reproRecorder.destroy();
       referenceOverlay.destroy();
       stopDeliveredPoll();

@@ -416,11 +416,41 @@ export function auditElement(el, options = {}) {
     });
   }
 
+  // 5. Clipped text container (WCAG 1.4.4 Zoom 200% & WCAG 1.4.12 Text Spacing)
+  const ovX = cs.overflowX || cs.overflow || "";
+  const ovY = cs.overflowY || cs.overflow || "";
+  const clipsY = ovY === "hidden" || ovY === "clip";
+  const clipsX = (ovX === "hidden" || ovX === "clip") && cs.textOverflow !== "ellipsis";
+  if ((clipsY || clipsX) && rect.width >= 16 && rect.height >= 16 && (el.textContent || "").trim().length > 0) {
+    const clipY = clipsY ? Math.round((el.scrollHeight || 0) - (el.clientHeight || 0)) : 0;
+    const clipX = clipsX ? Math.round((el.scrollWidth || 0) - (el.clientWidth || 0)) : 0;
+    if (clipY > 3 || clipX > 4) {
+      const hasFixedH = clipsY && clipY > 3 && cs.height && cs.height !== "auto";
+      rows.push({
+        check: "textClipping",
+        status: "fail",
+        value: clipY > 3 ? `+${clipY}px clipped` : `+${clipX}px clipped`,
+        fix: {
+          check: "textClipping",
+          prop: hasFixedH ? "height" : "overflow",
+          before: hasFixedH ? `${cs.height} (overflow: ${ovY})` : `overflow: ${ovY || ovX}`,
+          after: hasFixedH ? "auto" : "visible",
+          css: hasFixedH
+            ? { height: "auto", "min-height": cs.height, overflow: "visible" }
+            : { overflow: "visible" },
+          summary: hasFixedH
+            ? `height: ${cs.height} → auto; overflow: visible (WCAG 1.4.4 / 1.4.12)`
+            : `overflow: ${ovY || ovX} → visible (WCAG 1.4.4 / 1.4.12)`,
+        },
+      });
+    }
+  }
+
   return rows;
 }
 
 export function groupAuditFindings(findings) {
-  const order = ["contrast", "alt", "name", "targetSize", "overflow", "role"];
+  const order = ["contrast", "alt", "name", "targetSize", "overflow", "textClipping", "role"];
   const map = new Map();
   for (const item of findings) {
     if (!item || !item.check) continue;

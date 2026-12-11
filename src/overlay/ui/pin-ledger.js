@@ -2,6 +2,7 @@ import { el, clear, svgIcon } from "./dom-builder.js";
 import { locate } from "../core/dom.js";
 import { formatSourceSummary } from "../core/component-source.js";
 import { findBaselineForPin } from "../core/baseline-diff.js";
+import { formatSimStateSummary } from "../core/state-simulator.js";
 
 export function createPinLedger(root, { store, t, actions }) {
   let drawerEl = null;
@@ -225,6 +226,15 @@ export function createPinLedger(root, { store, t, actions }) {
                 ]);
               })()
             : null,
+          (() => {
+            const simText = formatSimStateSummary(pin.simState);
+            return simText
+              ? el("div", { class: "rl-sim-ledger-tag" }, [
+                  svgIcon("viewport", 12),
+                  el("span", { text: simText }),
+                ])
+              : null;
+          })(),
           pin.repro
             ? (() => {
                 const rs = pin.repro.summary || {};

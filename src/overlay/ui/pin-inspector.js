@@ -6,6 +6,7 @@ import { buildCssPatch } from "../core/css-engine.js";
 import { auditElement, imageFormatHint, imageScaleNote } from "../core/color-a11y.js";
 import { buildReproCard } from "./repro-card.js";
 import { formatReferenceDeltaSummary } from "../core/reference-overlay.js";
+import { formatSimStateSummary } from "../core/state-simulator.js";
 
 export function createPinInspector(root, { store, t, actions }) {
   let card = null;
@@ -273,6 +274,23 @@ export function createPinInspector(root, { store, t, actions }) {
         );
       }
 
+      // Captured Interactive / WCAG Simulated State metadata
+      const simSummary = formatSimStateSummary(latest.simState);
+      if (simSummary) {
+        body.appendChild(
+          el("div", { class: "rl-sim-pin-strip" }, [
+            el("div", { class: "rl-sim-pin-strip-head" }, [
+              svgIcon("viewport", 12),
+              el("span", { text: t("simPinContextLabel", "Simulated State") }),
+            ]),
+            el("div", {
+              class: "rl-sim-pin-strip-meta rl-mono",
+              text: simSummary,
+            }),
+          ])
+        );
+      }
+
       // Micro-Repro Bug Trace / Clip Card
       if (latest.repro) {
         const reproCard = buildReproCard(latest.repro, {
@@ -423,6 +441,7 @@ export function createPinInspector(root, { store, t, actions }) {
               name: t("auditCheckName", "Missing accessible name"),
               targetSize: t("auditCheckTargetSize", "Undersized touch target"),
               overflow: t("auditCheckOverflow", "Horizontal overflow"),
+              textClipping: t("auditCheckClipping", "Text clipped (WCAG 1.4.4 / 1.4.12)"),
             };
             const detail = f.fix
               ? `${f.fix.prop}: ${f.fix.before} → ${f.fix.after}`
