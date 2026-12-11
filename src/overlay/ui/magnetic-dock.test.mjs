@@ -622,14 +622,20 @@ test("magnetic dock CSS: drag feedback matches tested H6 without changing restin
   }
 });
 
-test("magnetic dock CSS: active drag disables transform transition to avoid per-frame transition restarts", () => {
+test("magnetic dock CSS: active drag disables transform transition and heavy gradient rasters", () => {
   assert.match(cssDeclaration("#rl-root .rl-dock-wrap.is-dragging-dock .rl-dock-inner"), /transition:\s*none/);
   assert.match(cssDeclaration("#rl-root .rl-draw-wrap.is-dragging-dock .rl-draw-inner"), /transition:\s*none/);
   assert.doesNotMatch(css, /transition:\s*transform 12ms linear/);
   assert.match(cssDeclaration(".rl-dock-wrap.is-dragging-dock .rl-ribbon"), /backdrop-filter:\s*none/);
   assert.match(cssDeclaration(".rl-dock-wrap.is-dragging-dock .rl-ribbon"), /-webkit-backdrop-filter:\s*none/);
+  assert.match(cssDeclaration(".rl-dock-wrap.is-dragging-dock .rl-grip"), /transition:\s*none/);
+  assert.match(cssDeclaration(".rl-draw-wrap.is-dragging-dock .rl-grip"), /transition:\s*none/);
   assert.match(cssDeclaration(".rl-dropzones"), /contain:\s*strict/);
+  assert.doesNotMatch(cssDeclaration(".rl-drop-scrim"), /radial-gradient/);
   assert.match(cssDeclaration(".rl-dock-tether-line"), /width:\s*1000px/);
+  assert.match(cssDeclaration(".rl-dock-tether-line"), /contain:\s*strict/);
+  assert.doesNotMatch(cssDeclaration(".rl-dock-tether-line"), /linear-gradient/);
+  assert.match(cssDeclaration(".rl-dock-ghost-slot-label"), /will-change:\s*opacity/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 

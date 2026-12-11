@@ -559,7 +559,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   }
 
   function onMouseMove(ev) {
-    lastPointer = { x: ev.clientX, y: ev.clientY };
+    if (dock.isDragging()) return;
+    lastPointer.x = ev.clientX;
+    lastPointer.y = ev.clientY;
     if (!shouldTrackHover(store.getState())) return;
     hoverScheduler.schedule();
   }

@@ -60,6 +60,13 @@ export function createMagneticDockController(
   }
 
   const ghostLabel = el("span", { class: "rl-dock-ghost-label", text: "" });
+  const ghostSlotLabels = new Map();
+  const ghostLabelStack = el("span", { class: "rl-dock-ghost-label-stack" });
+  for (const pos of TOOLBAR_DOCKS) {
+    const slotSpan = el("span", { class: "rl-dock-ghost-slot-label", text: "" });
+    ghostSlotLabels.set(pos, slotSpan);
+    ghostLabelStack.appendChild(slotSpan);
+  }
   const ghost = el("div", { class: "rl-dock-ghost" }, [
     el("span", { class: "rl-ghost-corner is-tl" }),
     el("span", { class: "rl-ghost-corner is-tr" }),
@@ -68,6 +75,7 @@ export function createMagneticDockController(
     el("div", { class: "rl-dock-ghost-wire" }, [
       el("span", { class: "rl-ghost-block is-brand" }),
       el("span", { class: "rl-ghost-block is-track" }),
+      ghostLabelStack,
       ghostLabel,
       el("span", { class: "rl-ghost-block is-utils" }),
     ]),
@@ -80,6 +88,17 @@ export function createMagneticDockController(
   let landedTimer = null;
   let settleEndHandler = null;
   let activeDragCleanup = null;
+
+  function emitDragEvent(isDraggingNow) {
+    if (typeof window === "undefined" || typeof window.dispatchEvent !== "function" || typeof CustomEvent !== "function") {
+      return;
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("dsh-redline:drag", { detail: { dragging: isDraggingNow } }));
+    } catch {
+      // Ignore in restricted environments
+    }
+  }
 
   function dockLabelText(pos) {
     const pair = DOCK_LABEL_KEYS[pos];
@@ -108,6 +127,11 @@ export function createMagneticDockController(
                 : Math.max(16, baseRect.top - 92),
             }
           : baseRect;
+      const label = dockLabelText(slot);
+      const ghostSlotLabel = ghostSlotLabels.get(slot) || null;
+      if (ghostSlotLabel && ghostSlotLabel.textContent !== label) {
+        ghostSlotLabel.textContent = label;
+      }
       return {
         dock: slot,
         anchorX: isLeft ? vw * 0.18 : isRight ? vw * 0.82 : vw * 0.5,
@@ -117,8 +141,9 @@ export function createMagneticDockController(
         rect,
         targetCx: rect.left + rect.width / 2,
         targetCy: rect.top + rect.height / 2,
-        label: dockLabelText(slot),
+        label,
         zoneNode: zoneMap.get(slot) || null,
+        ghostSlotLabel,
       };
     });
   }
@@ -148,7 +173,7 @@ export function createMagneticDockController(
     }, 320);
   }
 
-  function playFlipSettle(fromRect, targetDock, { fromScale = 1.024, pulse = true } = {}) {
+  function playFlipSettle(fromRect, targetDock, { fromScale = 1.02, pulse = true } = {}) {
     cancelSettleTimers();
     inner.style.transition = "none";
     inner.style.transform = "";
@@ -240,6 +265,8 @@ export function createMagneticDockController(
     const halfBarH = barSize.height / 2;
     const threshold = immediate ? 3 : 5;
     const reducedMotion = prefersReducedMotion();
+    const dragScale = reducedMotion ? 1 : 1.02;
+    const dragScaleStr = dragScale.toFixed(3);
 
     let vpWidth = window.innerWidth;
     let vpHeight = window.innerHeight;
@@ -254,7 +281,6 @@ export function createMagneticDockController(
     let pointerY = startY;
     let prevPointerX = startX;
     let tiltDeg = 0;
-    let lastScale = reducedMotion ? 1 : 1.024;
     const dragScheduler = createFrameScheduler(renderDragFrame, 0);
 
     let lastInnerTransform = "";
@@ -262,13 +288,14 @@ export function createMagneticDockController(
     let lastGhostHeight = "";
     let lastGhostDock = "";
     let lastGhostTransform = "";
+    let activeGhostSlotLabel = null;
     let ghostInstantState = 0;
     let lastTetherAlpha = "";
     let lastTetherLineTransform = "";
     let lastTetherDotTransform = "";
 
     function positionGhost(entry, instant = false) {
-      const { rect, dock: dockPos, label } = entry;
+      const { rect, dock: dockPos, label, ghostSlotLabel } = entry;
       const w = `${rect.width}px`;
       const h = `${rect.height}px`;
       if (w !== lastGhostWidth) {
@@ -281,7 +308,9 @@ export function createMagneticDockController(
       }
       if (dockPos !== lastGhostDock) {
         lastGhostDock = dockPos;
-        ghost.dataset.dock = dockPos;
+        if (activeGhostSlotLabel) activeGhostSlotLabel.classList.remove("is-active");
+        if (ghostSlotLabel) ghostSlotLabel.classList.add("is-active");
+        activeGhostSlotLabel = ghostSlotLabel;
         ghostLabel.textContent = label;
       }
       const nextTransform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
@@ -333,7 +362,9 @@ export function createMagneticDockController(
       engaged = true;
       dragging = true;
       cancelSettleTimers();
+      barEl.classList.remove("is-landed");
       if (onDragStart) onDragStart();
+      emitDragEvent(true);
 
       wrap.classList.remove("is-settling-dock");
       wrap.classList.add("is-dragging-dock");
@@ -341,6 +372,9 @@ export function createMagneticDockController(
 
       syncViewportMetrics();
       bestEntry = dockTable.find((entry) => entry.dock === startDock) || dockTable[0];
+      for (const slotSpan of ghostSlotLabels.values()) {
+        slotSpan.classList.remove("is-active");
+      }
       positionGhost(bestEntry, true);
       for (const [pos, node] of zoneMap.entries()) {
         node.classList.toggle("is-hot", pos === bestEntry.dock);
@@ -410,9 +444,7 @@ export function createMagneticDockController(
       tiltDeg = stepDockTilt(tiltDeg, pointerX - prevPointerX, dt, reducedMotion);
       prevPointerX = pointerX;
 
-      const scale = reducedMotion ? 1 : 1.024 - pullFactor * 0.06;
-      lastScale = scale;
-      const nextInnerTransform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(3)}) rotate(${tiltDeg.toFixed(2)}deg)`;
+      const nextInnerTransform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${dragScaleStr}) rotate(${tiltDeg.toFixed(2)}deg)`;
       if (nextInnerTransform !== lastInnerTransform) {
         lastInnerTransform = nextInnerTransform;
         inner.style.transform = nextInnerTransform;
@@ -453,6 +485,7 @@ export function createMagneticDockController(
       dragScheduler.cancel();
       engaged = false;
       dragging = false;
+      emitDragEvent(false);
 
       ghost.classList.remove("is-instant");
       dropzones.classList.remove("is-dragging");
@@ -461,7 +494,7 @@ export function createMagneticDockController(
       if (bestEntry?.zoneNode) bestEntry.zoneNode.classList.remove("is-hot");
 
       const finalDock = commit ? bestEntry.dock : startDock;
-      playFlipSettle(dropRect, finalDock, { fromScale: reducedMotion ? 1 : lastScale, pulse: commit });
+      playFlipSettle(dropRect, finalDock, { fromScale: dragScale, pulse: commit });
       if (onDragEnd) onDragEnd(finalDock, commit);
     }
 

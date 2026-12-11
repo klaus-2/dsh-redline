@@ -1004,6 +1004,20 @@
     document.getElementById("launch-tour-section").addEventListener("click", () => {
       window.__LR_OVERLAY__?.openTour?.(0);
     });
+
+    const promoFrame = document.querySelector("iframe[src*=\"promo.html\"]");
+    if (promoFrame) {
+      window.addEventListener("dsh-redline:drag", (ev) => {
+        try {
+          promoFrame.contentWindow?.postMessage(
+            { type: "dsh-redline:drag", dragging: Boolean(ev?.detail?.dragging) },
+            window.location.origin
+          );
+        } catch {
+          // Ignore cross-origin frame errors
+        }
+      });
+    }
   })();
 </script>
 <script src="/.lr/overlay.js"></script>

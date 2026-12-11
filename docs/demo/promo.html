@@ -1928,6 +1928,22 @@
     getFrame: () => currentFrame,
   };
 
+  let pausedByHostDrag = false;
+  window.addEventListener("message", (ev) => {
+    if (isCapture || ev.origin !== window.location.origin) return;
+    const msg = ev.data;
+    if (!msg || msg.type !== "dsh-redline:drag") return;
+    if (msg.dragging) {
+      if (playing) {
+        pausedByHostDrag = true;
+        pause();
+      }
+    } else if (pausedByHostDrag) {
+      pausedByHostDrag = false;
+      play();
+    }
+  });
+
   renderFrame(0);
   if (playing) {
     btnPlay.textContent = "Pause";
