@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Semantic DOM selector synthesis, ancestor trail, component detection, and Shadow DOM boundary helpers.
 
+import { inspectElementSource } from "./component-source.js";
+
 export const OVERLAY_HOST_ID = "dsh-redline-host";
 
 const UTILITY_CLASS_RE = /^(?:css-[a-z0-9]+|sc-[a-zA-Z0-9]+|jsx-\d+|_[a-zA-Z0-9]{5,}|[a-z]{1,2}-[0-9a-z[\]/]+)$/;
@@ -147,44 +149,8 @@ export function ancestorTrail(el, maxDepth = 10) {
 }
 
 export function detectComponentName(el) {
-  if (!el || typeof el !== "object") return "";
-  const tag = typeof el.tagName === "string" ? el.tagName.toLowerCase() : "";
-  if (tag.includes("-")) return tag;
-
-  // React Fiber inspection
-  try {
-    const fiberKey = Object.keys(el).find(
-      (k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")
-    );
-    if (fiberKey) {
-      let fiber = el[fiberKey];
-      let hops = 0;
-      while (fiber && hops < 12) {
-        const type = fiber.type;
-        if (typeof type === "function" || (type && typeof type === "object")) {
-          const name = type.displayName || type.name || type.render?.displayName || type.render?.name;
-          if (name && /^[A-Z]/.test(name)) return name;
-        }
-        fiber = fiber.return;
-        hops += 1;
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-
-  // Vue 3 component instance
-  try {
-    const vueName =
-      el.__vueParentComponent?.type?.name ||
-      el.__vueParentComponent?.type?.__name ||
-      el.__vue__?.$options?.name;
-    if (typeof vueName === "string" && vueName) return vueName;
-  } catch {
-    /* ignore */
-  }
-
-  return "";
+  const source = inspectElementSource(el);
+  return source?.component || "";
 }
 
 export function detectPseudos(el, getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null) {

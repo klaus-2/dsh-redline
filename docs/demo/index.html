@@ -704,10 +704,10 @@
     </div>
 
     <div class="workspace-grid">
-      <article class="card" id="billing-card">
+      <article class="card" id="billing-card" data-testid="billing-plan-card">
         <div class="plan-header">
           <div>
-            <h3 class="plan-title" id="plan-heading">Atelier Studio Team</h3>
+            <h3 class="plan-title" id="plan-heading" data-testid="plan-title-heading">Atelier Studio Team</h3>
             <p style="color: var(--ink-secondary); font-size: 14px; margin-top: 4px;">
               Unlimited browser redline sessions, structured DOM context, and instant screenshot handoff.
             </p>
@@ -731,12 +731,12 @@
         </div>
 
         <div class="plan-cta-row">
-          <button class="upgrade-btn" id="hero-cta-btn" type="button">Upgrade Workspace</button>
+          <button class="upgrade-btn" id="hero-cta-btn" data-testid="upgrade-workspace-btn" type="button">Upgrade Workspace</button>
           <span style="font-size: 13px; color: var(--ink-muted);">Hover or force :hover in Style Workbench</span>
         </div>
       </article>
 
-      <article class="card" id="release-card" style="display: flex; flex-direction: column; justify-content: space-between; gap: 18px;">
+      <article class="card" id="release-card" data-testid="release-checklist-card" data-v-inspector="src/components/ReleaseChecklist.vue:18:3" style="display: flex; flex-direction: column; justify-content: space-between; gap: 18px;">
         <div>
           <h3 class="plan-title">Release Checklist</h3>
           <p style="color: var(--ink-secondary); font-size: 14px; margin-top: 6px;">
@@ -745,15 +745,15 @@
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 10px;">
-          <div class="feature-row" id="check-item-1">
+          <div class="feature-row" id="check-item-1" data-testid="check-nav-alignment" data-v-inspector="src/components/ChecklistRow.vue:31:5">
             <strong>Header Navigation Alignment</strong>
             <span style="color: var(--accent-emerald);">Ready</span>
           </div>
-          <div class="feature-row" id="check-item-2">
+          <div class="feature-row" id="check-item-2" data-testid="check-cta-hover" data-v-inspector="src/components/ChecklistRow.vue:44:5">
             <strong>Checkout Button Hover Elevation</strong>
             <span style="color: var(--accent-amber);">In Review</span>
           </div>
-          <div class="feature-row" id="check-item-3">
+          <div class="feature-row" id="check-item-3" data-testid="check-mobile-drawer" data-v-inspector="src/components/ChecklistRow.vue:57:5">
             <strong>Mobile 390px Drawer Rhythm</strong>
             <span style="color: var(--accent-sky);">Verify</span>
           </div>
@@ -769,17 +769,17 @@
     </div>
 
     <div class="layout-strip" id="metrics-strip">
-      <div class="metric-tile">
+      <div class="metric-tile" id="metric-tile-1" data-testid="metric-turnaround">
         <span class="k">Mean Review Turnaround</span>
         <span class="v">42 sec</span>
         <span class="d">-68% vs manual bug tickets</span>
       </div>
-      <div class="metric-tile">
+      <div class="metric-tile" id="metric-tile-2" data-testid="metric-resolution">
         <span class="k">Selector Resolution Rate</span>
         <span class="v">99.4%</span>
         <span class="d">Unique DOM path + ancestor trail</span>
       </div>
-      <div class="metric-tile">
+      <div class="metric-tile" id="metric-tile-3" data-testid="metric-css-accuracy">
         <span class="k">CSS Patch Accuracy</span>
         <span class="v">100%</span>
         <span class="d">Exact computed before → after diffs</span>
@@ -1004,6 +1004,97 @@
     document.getElementById("launch-tour-section").addEventListener("click", () => {
       window.__LR_OVERLAY__?.openTour?.(0);
     });
+
+    // Attach realistic framework dev metadata fixtures so the playground showcases
+    // direct React 18, Next.js React 19 RSC, Vue 3, and Svelte 5 source-file mapping live.
+    (function attachFrameworkDevFixtures() {
+      function PlaygroundPage() {}
+      function BillingSection() {}
+      function PlanCard() {}
+      function UpgradeButton() {}
+
+      const pageFiber = { type: PlaygroundPage, return: null };
+      const billingSectionFiber = { type: BillingSection, return: pageFiber };
+      const planCardFiber = {
+        type: PlanCard,
+        _debugSource: { fileName: "src/components/PlanCard.tsx", lineNumber: 24, columnNumber: 5 },
+        return: billingSectionFiber,
+      };
+      const upgradeButtonFiber = {
+        type: UpgradeButton,
+        _debugSource: { fileName: "src/components/UpgradeButton.tsx", lineNumber: 42, columnNumber: 9 },
+        return: planCardFiber,
+      };
+
+      const billingCard = document.getElementById("billing-card");
+      if (billingCard) {
+        billingCard.__reactFiber$demo = {
+          type: "article",
+          _debugSource: { fileName: "src/components/PlanCard.tsx", lineNumber: 24, columnNumber: 5 },
+          _debugOwner: planCardFiber,
+          return: planCardFiber,
+        };
+      }
+
+      const heroBtn = document.getElementById("hero-cta-btn");
+      if (heroBtn) {
+        heroBtn.__reactFiber$demo = {
+          type: "button",
+          _debugSource: { fileName: "src/components/UpgradeButton.tsx", lineNumber: 42, columnNumber: 9 },
+          _debugOwner: upgradeButtonFiber,
+          return: upgradeButtonFiber,
+        };
+      }
+
+      const planHeading = document.getElementById("plan-heading");
+      if (planHeading) {
+        planHeading.__reactFiber$demo19 = {
+          type: "h3",
+          _debugStack: {
+            stack: [
+              "Error",
+              "    at PlanHeading (http://localhost:3000/_next/static/chunks/app/billing/PlanHeading.tsx:16:7)",
+              "    at BillingPage (http://localhost:3000/_next/static/chunks/app/billing/page.tsx:38:5)",
+            ].join("\n"),
+          },
+          _debugOwner: {
+            name: "PlanHeading",
+            env: "Server",
+            owner: { name: "BillingPage", env: "Server" },
+          },
+          return: planCardFiber,
+        };
+      }
+
+      const vueBoard = { type: { __name: "ReleaseBoard", __file: "src/views/ReleaseBoard.vue" }, parent: null };
+      const vueChecklist = { type: { __name: "ReleaseChecklist", __file: "src/components/ReleaseChecklist.vue" }, parent: vueBoard };
+      const vueRow = { type: { __name: "ChecklistRow", __file: "src/components/ChecklistRow.vue" }, parent: vueChecklist };
+
+      const releaseCard = document.getElementById("release-card");
+      if (releaseCard) releaseCard.__vueParentComponent = vueChecklist;
+      for (const id of ["check-item-1", "check-item-2", "check-item-3"]) {
+        const node = document.getElementById(id);
+        if (node) node.__vueParentComponent = vueRow;
+      }
+
+      const svelteStripParent = {
+        loc: { file: "src/lib/components/MetricsStrip.svelte", line: 12, column: 2 },
+        parent: null,
+      };
+      [
+        ["metric-tile-1", 19],
+        ["metric-tile-2", 28],
+        ["metric-tile-3", 37],
+      ].forEach(([id, line]) => {
+        const node = document.getElementById(id);
+        if (node) {
+          node.__svelte_meta = {
+            loc: { file: "src/lib/components/MetricTile.svelte", line, column: 4 },
+            parent: svelteStripParent,
+          };
+        }
+      });
+    })();
 
     const promoFrame = document.querySelector("iframe[src*=\"promo.html\"]");
     if (promoFrame) {

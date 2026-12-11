@@ -1,5 +1,6 @@
 import { el, clear, svgIcon } from "./dom-builder.js";
 import { locate } from "../core/dom.js";
+import { formatSourceSummary } from "../core/component-source.js";
 
 export function createPinLedger(root, { store, t, actions }) {
   let drawerEl = null;
@@ -114,6 +115,12 @@ export function createPinLedger(root, { store, t, actions }) {
               }, [svgIcon("trash", 14)]),
             ]),
           ]),
+          (() => {
+            const srcText = formatSourceSummary(pin.source) || (pin.component ? `<${pin.component}>` : "");
+            return srcText
+              ? el("div", { class: "rl-list-source", title: pin.source?.location || srcText, text: srcText })
+              : null;
+          })(),
           el("div", { class: "rl-list-text", text: summary }),
           el("div", { class: "rl-list-foot" }, [
             el("span", {

@@ -1,5 +1,6 @@
 import { el, clear, svgIcon, makeDraggable, copyText } from "./dom-builder.js";
 import { locate, ancestorTrail, quickLabel } from "../core/dom.js";
+import { inspectElementSource, frameworkDisplayName, hasSourceInfo } from "../core/component-source.js";
 import { placePopover, roundPx } from "../core/geometry.js";
 import { buildCssPatch } from "../core/css-engine.js";
 import { auditElement, imageFormatHint, imageScaleNote } from "../core/color-a11y.js";
@@ -98,10 +99,12 @@ export function createPinInspector(root, { store, t, actions }) {
 
       const body = el("div", { class: "rl-pop-body" });
 
+      const liveTarget = latest.selector ? locate(latest.selector) : target;
+
       // Clickable DOM Ancestor Breadcrumb Trail (outermost -> target)
-      if (target) {
-        const parents = ancestorTrail(target, 3).reverse();
-        const trail = [...parents, { element: target, label: quickLabel(target), selector: latest.selector || "" }];
+      if (liveTarget) {
+        const parents = ancestorTrail(liveTarget, 3).reverse();
+        const trail = [...parents, { element: liveTarget, label: quickLabel(liveTarget), selector: latest.selector || "" }];
         if (trail.length) {
           const crumbWrap = el("div", { class: "rl-breadcrumbs" });
           trail.forEach((step, idx) => {
@@ -116,17 +119,78 @@ export function createPinInspector(root, { store, t, actions }) {
                 onMouseenter: () => actions.highlightElement(step.element),
                 onMouseleave: () => actions.clearHighlight(),
                 onClick: () => {
+                  const nextSource = inspectElementSource(step.element, { fresh: true });
                   actions.reanchorPin(latest.id, {
                     selector: step.selector,
                     label: quickLabel(step.element),
+                    component: nextSource?.component || null,
+                    source: nextSource,
                   });
                   actions.pulseElement(step.element);
+                  renderContent();
                 },
               })
             );
           });
           body.appendChild(crumbWrap);
         }
+      }
+
+      // Direct Component & Source-File Mapping card
+      const pinSource = hasSourceInfo(latest.source)
+        ? latest.source
+        : liveTarget
+          ? inspectElementSource(liveTarget)
+          : latest.component
+            ? { framework: "dom", component: latest.component, file: "", location: "", shortLocation: "", testId: "", stack: [] }
+            : null;
+      const copyableSource = pinSource?.location || (pinSource?.component ? `<${pinSource.component}>` : "");
+
+      if (pinSource && hasSourceInfo(pinSource)) {
+        const fwLabel = frameworkDisplayName(pinSource.framework, pinSource.rsc);
+        const stackText =
+          Array.isArray(pinSource.stack) && pinSource.stack.length > 1
+            ? pinSource.stack.join(" ‹ ")
+            : "";
+        body.appendChild(
+          el("div", { class: "rl-source-card" }, [
+            el("div", { class: "rl-source-head" }, [
+              el("div", { class: "rl-source-ident" }, [
+                fwLabel ? el("span", { class: `rl-source-fw is-${pinSource.framework}`, text: fwLabel }) : null,
+                pinSource.component
+                  ? el("span", { class: "rl-source-comp", text: `<${pinSource.component}>` })
+                  : el("span", { class: "rl-source-comp", text: t("sourceLocation", "Source location") }),
+              ]),
+              copyableSource
+                ? el("button", {
+                    class: "rl-icon-btn",
+                    type: "button",
+                    title: `${t("copySource", "Copy source")} (${copyableSource})`,
+                    onClick: async () => {
+                      await copyText(copyableSource);
+                      actions.toast(t("copiedSource", "Source location copied"));
+                    },
+                  }, [svgIcon("copy", 13)])
+                : null,
+            ]),
+            pinSource.location
+              ? el("div", { class: "rl-source-loc", title: pinSource.location, text: pinSource.location })
+              : null,
+            pinSource.testId
+              ? el("div", {
+                  class: "rl-source-meta",
+                  text: `${pinSource.testIdAttr || "data-testid"}="${pinSource.testId}"`,
+                })
+              : null,
+            stackText
+              ? el("div", {
+                  class: "rl-source-stack",
+                  title: t("componentStack", "Component stack"),
+                  text: stackText,
+                })
+              : null,
+          ])
+        );
       }
 
       // Comment display or inline editor
@@ -209,6 +273,17 @@ export function createPinInspector(root, { store, t, actions }) {
 
       // Copy utility row
       const copyRow = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", flexShrink: "0" } }, [
+        copyableSource
+          ? el("button", {
+              class: "rl-btn is-sm",
+              type: "button",
+              title: copyableSource,
+              onClick: async () => {
+                await copyText(copyableSource);
+                actions.toast(t("copiedSource", "Source location copied"));
+              },
+            }, [svgIcon("copy", 13), el("span", { text: t("copySource", "Copy source") })])
+          : null,
         el("button", {
           class: "rl-btn is-sm",
           type: "button",
@@ -227,13 +302,13 @@ export function createPinInspector(root, { store, t, actions }) {
               },
             }, [svgIcon("copy", 13), el("span", { text: t("copyCss", "Copy CSS") })])
           : null,
-        target
+        liveTarget
           ? el("button", {
               class: "rl-btn is-sm",
               type: "button",
               onClick: () => {
                 close();
-                actions.openStyleWorkbench(target);
+                actions.openStyleWorkbench(liveTarget);
               },
             }, [svgIcon("sliders", 13), el("span", { text: t("tweakStyle", "Tweak CSS") })])
           : null,
@@ -374,13 +449,14 @@ export function createPinInspector(root, { store, t, actions }) {
     const anchorRect = target
       ? target.getBoundingClientRect()
       : { left: 120, top: 120, right: 160, bottom: 160, width: 40, height: 40 };
+    const cardH = Math.min(480, Math.max(360, window.innerHeight - 130));
     const pos = placePopover(
       anchorRect,
-      { width: 356, height: 390 },
+      { width: 356, height: cardH },
       { width: window.innerWidth, height: Math.max(380, window.innerHeight - 104) }
     );
     card.style.left = `${Math.round(pos.left)}px`;
-    card.style.top = `${Math.round(pos.top)}px`;
+    card.style.top = `${Math.round(Math.max(12, Math.min(pos.top, window.innerHeight - 102 - cardH)))}px`;
   }
 
   return {

@@ -563,5 +563,9 @@
   "vpDesktop": "Desktop",
   "vpLaptop": "Notebook",
   "vpMobile": "Celular",
-  "vpTablet": "Tablet"
+  "vpTablet": "Tablet",
+  "componentStack": "Pilha de componentes",
+  "copiedSource": "Origem copiada",
+  "copySource": "Copiar origem",
+  "sourceLocation": "Código-fonte"
 }

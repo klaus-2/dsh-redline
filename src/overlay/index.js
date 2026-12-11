@@ -1,4 +1,5 @@
 import { OVERLAY_HOST_ID, isOverlayNode, locate, cssPath, quickLabel, captureViewport } from "./core/dom.js";
+import { inspectElementSource } from "./core/component-source.js";
 import { hotkeyMatches, isEditableEventTarget } from "./core/hotkeys.js";
 import { createTranslator, resolveUiLanguage } from "./core/i18n.js";
 import { captureElementCrop, captureViewportWithSketch, pickPointAt, releasePinShots } from "./core/capture.js";
@@ -124,6 +125,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         selectors: p.selectors,
         label: p.label,
         component: p.component,
+        source: p.source || null,
+        sources: Array.isArray(p.sources) ? p.sources : undefined,
         pseudo: p.pseudo,
         comment: p.comment,
         changes: p.changes,
@@ -152,6 +155,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   async function addPinFromDraft(draft) {
     const id = `pin_${Date.now()}_${pinSeq++}`;
     const index = nextPinIndex();
+    const resolvedSource =
+      draft.source !== undefined
+        ? draft.source
+        : draft.target
+          ? inspectElementSource(draft.target, { fresh: true })
+          : null;
     const pin = {
       id,
       index,
@@ -160,7 +169,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       selector: draft.selector,
       selectors: draft.selectors || [draft.selector],
       label: draft.label,
-      component: draft.component || null,
+      component: draft.component || resolvedSource?.component || null,
+      source: resolvedSource || null,
+      sources: Array.isArray(draft.sources) ? draft.sources : undefined,
       pseudo: draft.pseudo || "",
       comment: draft.comment || "",
       changes: draft.changes || [],
@@ -258,11 +269,14 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     setTimeout(() => reticle.pulseElement(target, "fix"), 300);
 
     const rect = target.getBoundingClientRect();
+    const fixSource = inspectElementSource(target, { fresh: true });
     const pin = await addPinFromDraft({
       kind: "style",
       target,
       selector: cssPath(target),
       label: quickLabel(target),
+      component: fixSource?.component || null,
+      source: fixSource,
       comment: t("auditLiveFixComment", "A11y live fix ({check}): {detail}", {
         check: finding.check || prop,
         detail: summary || `${prop} → ${after}`,

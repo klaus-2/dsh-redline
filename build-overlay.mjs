@@ -9,6 +9,7 @@ const SRC_ROOT = path.join(ROOT, "src", "overlay");
 const MODULES = [
   "core/hotkeys.js",
   "core/i18n.js",
+  "core/component-source.js",
   "core/dom.js",
   "core/geometry.js",
   "core/color-a11y.js",

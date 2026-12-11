@@ -1,5 +1,6 @@
 import { el, clear } from "./dom-builder.js";
-import { quickLabel, detectComponentName } from "../core/dom.js";
+import { quickLabel } from "../core/dom.js";
+import { inspectElementSource } from "../core/component-source.js";
 import {
   roundPx,
   boxModelOf,
@@ -74,7 +75,9 @@ export function createReticle(root) {
     // Dual-row optical Loupe HUD
     clear(loupe);
     const label = quickLabel(target);
-    const comp = detectComponentName(target);
+    const source = inspectElementSource(target);
+    const comp = source?.component || "";
+    const shortLoc = source?.shortLocation || "";
     const cs = window.getComputedStyle(target);
     const fontSize = cs ? cs.fontSize : "";
     const dims = `${roundPx(r.width)} × ${roundPx(r.height)} px`;
@@ -84,6 +87,8 @@ export function createReticle(root) {
       comp ? el("span", { class: "rl-loupe-comp", text: `· <${comp}>` }) : null,
     ]);
     const row2 = el("div", { class: "rl-loupe-row2" }, [
+      shortLoc ? el("span", { class: "rl-loupe-src", text: shortLoc }) : null,
+      source?.rsc ? el("span", { class: "rl-loupe-rsc", text: "RSC" }) : null,
       el("span", { text: dims }),
       fontSize ? el("span", { text: `· ${fontSize}` }) : null,
     ]);
@@ -91,8 +96,10 @@ export function createReticle(root) {
     loupe.appendChild(row2);
     loupe.style.display = "flex";
 
-    const loupeH = 44;
-    const loupeW = Math.min(300, Math.max(150, (label.length + (comp ? comp.length + 5 : 0)) * 7.2 + 24));
+    const loupeH = 46;
+    const row1Chars = label.length + (comp ? comp.length + 5 : 0);
+    const row2Chars = dims.length + (fontSize ? fontSize.length + 3 : 0) + (shortLoc ? shortLoc.length + 4 : 0) + (source?.rsc ? 5 : 0);
+    const loupeW = Math.min(390, Math.max(160, Math.max(row1Chars, row2Chars) * 6.9 + 28));
     let lx = r.left;
     let ly = r.top - loupeH - 8;
     if (ly < 8) ly = r.bottom + 8;

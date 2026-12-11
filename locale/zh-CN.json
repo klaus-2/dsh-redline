@@ -563,5 +563,9 @@
   "vpDesktop": "桌面端",
   "vpLaptop": "笔记本",
   "vpMobile": "手机端",
-  "vpTablet": "平板"
+  "vpTablet": "平板",
+  "componentStack": "组件栈",
+  "copiedSource": "已复制源码位置",
+  "copySource": "复制源码",
+  "sourceLocation": "源码位置"
 }

@@ -1,5 +1,6 @@
 import { el, clear, svgIcon, makeDraggable, installScrub, installInputScrub } from "./dom-builder.js";
 import { quickLabel, cssPath } from "../core/dom.js";
+import { inspectElementSource, formatSourceSummary } from "../core/component-source.js";
 import { placePopover, roundPx } from "../core/geometry.js";
 import { parseColor, hexOf } from "../core/color-a11y.js";
 import {
@@ -88,6 +89,8 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
     const tokens = collectCustomProps(target);
     const rootPx = rootFontSizePx();
     const label = quickLabel(target);
+    const source = inspectElementSource(target, { fresh: true });
+    const sourceSummary = formatSourceSummary(source);
 
     let activeTab = "visual"; // visual | layout | type
     let unit = "px"; // px | rem
@@ -167,7 +170,11 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
     const head = el("div", { class: "rl-pop-head" }, [
       el("div", { class: "rl-pop-title-wrap" }, [
         el("div", { class: "rl-pop-title", text: t("styleWorkbench", "Style Workbench") }),
-        el("div", { class: "rl-pop-sub", text: label }),
+        el("div", {
+          class: "rl-pop-sub",
+          title: source?.location || label,
+          text: sourceSummary ? `${label} · ${sourceSummary}` : label,
+        }),
       ]),
       el("div", { class: "rl-pop-actions" }, [
         diffBadge,
@@ -296,6 +303,8 @@ export function createStyleInspector(root, { t, onConfirm, onCancel, onToast }) 
           target: activeTarget,
           selector: cssPath(activeTarget),
           label,
+          component: source?.component || null,
+          source,
           comment:
             noteText.trim() ||
             (changes.length

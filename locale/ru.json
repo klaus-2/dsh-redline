@@ -563,5 +563,9 @@
   "vpDesktop": "Десктоп",
   "vpLaptop": "Ноутбук",
   "vpMobile": "Смартфон",
-  "vpTablet": "Планшет"
+  "vpTablet": "Планшет",
+  "componentStack": "Стек компонентов",
+  "copiedSource": "Путь к исходнику скопирован",
+  "copySource": "Копировать исходник",
+  "sourceLocation": "Исходный код"
 }

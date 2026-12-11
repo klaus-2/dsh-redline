@@ -1,5 +1,6 @@
 import { el, clear, svgIcon, makeDraggable } from "./dom-builder.js";
-import { quickLabel, cssPath, detectComponentName, detectPseudos } from "../core/dom.js";
+import { quickLabel, cssPath, detectPseudos } from "../core/dom.js";
+import { inspectElementSource, frameworkDisplayName, formatSourceSummary } from "../core/component-source.js";
 import { placePopover, boxModelOf, roundPx } from "../core/geometry.js";
 import { decodePastedImage } from "../core/capture.js";
 import { dictateLocale } from "../core/i18n.js";
@@ -52,7 +53,9 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
     const label = isGroup
       ? t("groupedElementsCount", "{n} elements grouped", { n: groupElements.length })
       : quickLabel(anchorEl);
-    const comp = isGroup ? null : detectComponentName(anchorEl);
+    const source = isGroup ? null : inspectElementSource(anchorEl, { fresh: true });
+    const comp = source?.component || null;
+    const sourceSummary = formatSourceSummary(source);
     const pseudos = isGroup ? { before: false, after: false } : detectPseudos(anchorEl);
     const bm = boxModelOf(anchorEl);
     const fmtBox = (b) => b ? `${roundPx(b.top)}/${roundPx(b.right)}/${roundPx(b.bottom)}/${roundPx(b.left)}px` : "0px";
@@ -67,7 +70,11 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
     const head = el("div", { class: "rl-pop-head" }, [
       el("div", { class: "rl-pop-title-wrap" }, [
         el("div", { class: "rl-pop-title", text: isGroup ? t("groupNoteTitle", "Group Feedback") : t("commentTitle", "Redline Note") }),
-        el("div", { class: "rl-pop-sub", text: comp ? `${label} · <${comp}>` : label }),
+        el("div", {
+          class: "rl-pop-sub",
+          title: source?.location || label,
+          text: sourceSummary ? `${label} · ${sourceSummary}` : label,
+        }),
       ]),
       el("div", { class: "rl-pop-actions" }, [
         el("button", {
@@ -83,6 +90,24 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
     ]);
 
     const body = el("div", { class: "rl-pop-body" });
+
+    // Direct Source Mapping strip when component / file:line / testId is detected
+    if (source && (source.location || source.component || source.testId)) {
+      const fwText = frameworkDisplayName(source.framework, source.rsc);
+      body.appendChild(
+        el("div", { class: "rl-source-strip" }, [
+          el("div", { class: "rl-source-ident" }, [
+            fwText ? el("span", { class: `rl-source-fw is-${source.framework}`, text: fwText }) : null,
+            source.component ? el("span", { class: "rl-source-comp", text: `<${source.component}>` }) : null,
+          ]),
+          source.location
+            ? el("div", { class: "rl-source-loc", title: source.location, text: source.location })
+            : source.testId
+              ? el("div", { class: "rl-source-meta", text: `${source.testIdAttr}="${source.testId}"` })
+              : null,
+        ])
+      );
+    }
 
     // Scope row: pseudo toggle + spacing context toggle
     const scopeRow = el("div", { class: "rl-scope-row" });
@@ -282,6 +307,8 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
         selectors: isGroup ? groupElements.map((n) => cssPath(n)) : [cssPath(anchorEl)],
         label,
         component: comp,
+        source: isGroup ? inspectElementSource(anchorEl, { fresh: true }) : source,
+        sources: isGroup ? groupElements.map((n) => inspectElementSource(n, { fresh: true })) : undefined,
         pseudo: selectedPseudo,
         comment: includeSpacing ? `${comment}\n[Box: ${spacingText}]` : comment,
         attachment: attachment ? attachment.dataUrl : null,

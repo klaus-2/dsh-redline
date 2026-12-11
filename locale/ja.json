@@ -563,5 +563,9 @@
   "vpDesktop": "デスクトップ",
   "vpLaptop": "ノート PC",
   "vpMobile": "モバイル",
-  "vpTablet": "タブレット"
+  "vpTablet": "タブレット",
+  "componentStack": "コンポーネントスタック",
+  "copiedSource": "ソース位置をコピーしました",
+  "copySource": "ソースをコピー",
+  "sourceLocation": "ソース位置"
 }
