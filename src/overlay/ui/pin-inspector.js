@@ -271,8 +271,19 @@ export function createPinInspector(root, { store, t, actions }) {
         body.appendChild(table);
       }
 
-      // Copy utility row
+      // Copy & Visual Diff utility row
+      const matchedBaseline = typeof actions.findBaselineForPin === "function" ? actions.findBaselineForPin(latest) : null;
       const copyRow = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", flexShrink: "0" } }, [
+        matchedBaseline
+          ? el("button", {
+              class: "rl-btn is-primary is-sm",
+              type: "button",
+              onClick: () => {
+                close();
+                actions.openVisualDiff(matchedBaseline.id);
+              },
+            }, [svgIcon("compare", 13), el("span", { text: t("diffCompareBeforeAfter", "Compare Before / After") })])
+          : null,
         copyableSource
           ? el("button", {
               class: "rl-btn is-sm",

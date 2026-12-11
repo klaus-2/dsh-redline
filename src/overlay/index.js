@@ -3,6 +3,7 @@ import { inspectElementSource } from "./core/component-source.js";
 import { hotkeyMatches, isEditableEventTarget } from "./core/hotkeys.js";
 import { createTranslator, resolveUiLanguage } from "./core/i18n.js";
 import { captureElementCrop, captureViewportWithSketch, pickPointAt, releasePinShots } from "./core/capture.js";
+import { createBaselineStore, pageKeyOf, findBaselineForPin } from "./core/baseline-diff.js";
 import { applyAuditFixLive } from "./core/color-a11y.js";
 import {
   createStore,
@@ -22,6 +23,7 @@ import { createPinInspector } from "./ui/pin-inspector.js";
 import { createStyleInspector } from "./ui/style-inspector.js";
 import { createAuditDrawer } from "./ui/audit-drawer.js";
 import { createDrawStudio } from "./ui/draw-studio.js";
+import { createVisualDiff } from "./ui/visual-diff.js";
 
 const THEMES = ["dark", "light", "hc"];
 
@@ -91,6 +93,11 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   let lockedRefEl = null;
   const hoverScheduler = createFrameScheduler(updateHover, 60);
   let lastPointer = { x: 0, y: 0 };
+  const currentPageKey = pageKeyOf(cfg.pageUrl || window.location.href);
+  const baselineStore = createBaselineStore();
+  let pendingStyleBaselinePromise = null;
+  let pendingStyleBaselineTarget = null;
+  let baselineSavedInSession = false;
 
   const toasts = createToastManager(root);
   const reticle = createReticle(root);
@@ -152,6 +159,48 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     return max + 1;
   }
 
+  async function saveBaselineSnapshot(target, meta, shot) {
+    if (!shot || !shot.dataUrl) return null;
+    const selector = meta?.selector || (target ? cssPath(target) : "");
+    if (!selector || selector === "canvas:drawing") return null;
+    baselineSavedInSession = true;
+    const record = await baselineStore.save({
+      pinId: meta?.pinId || meta?.id || "",
+      pinIndex: Number.isFinite(meta?.pinIndex ?? meta?.index) ? Number(meta?.pinIndex ?? meta?.index) : null,
+      pageKey: currentPageKey,
+      selector,
+      label: meta?.label || (target ? quickLabel(target) : selector),
+      component: meta?.component || meta?.source?.component || "",
+      source: meta?.source || null,
+      comment: meta?.comment || "",
+      dataUrl: shot.dataUrl,
+      thumbUrl: shot.thumbUrl || shot.dataUrl,
+      width: shot.width,
+      height: shot.height,
+      offsetX: shot.offsetX,
+      offsetY: shot.offsetY,
+      elWidth: shot.elWidth,
+      elHeight: shot.elHeight,
+      viewport: captureViewport(),
+    });
+    if (record) {
+      store.upsertBaseline(record);
+    }
+    return record;
+  }
+
+  function primePreEditBaseline(target) {
+    pendingStyleBaselineTarget = target || null;
+    if (!target) {
+      pendingStyleBaselinePromise = null;
+      return;
+    }
+    pendingStyleBaselinePromise = captureElementCrop(target, {
+      apiBase: cfg.apiBase || "",
+      preset: store.getState().settings.capturePreset,
+    }).catch(() => null);
+  }
+
   async function addPinFromDraft(draft) {
     const id = `pin_${Date.now()}_${pinSeq++}`;
     const index = nextPinIndex();
@@ -193,14 +242,20 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       toasts.show(t("pinSaved", "Pin #{n} sent to agent", { n: index }));
     }
 
+    let capturedShot = null;
     if (!pin.screenshot && draft.target) {
-      const shot = await captureElementCrop(draft.target, {
+      capturedShot = await captureElementCrop(draft.target, {
         apiBase: cfg.apiBase || "",
         preset: store.getState().settings.capturePreset,
       });
-      if (shot) {
-        store.upsertPin({ id, screenshot: shot.dataUrl, thumb: shot.thumbUrl });
+      if (capturedShot) {
+        store.upsertPin({ id, screenshot: capturedShot.dataUrl, thumb: capturedShot.thumbUrl });
       }
+    }
+
+    const baselineShot = draft.baselineShot || capturedShot;
+    if (pin.kind !== "draw" && baselineShot && draft.target) {
+      void saveBaselineSnapshot(draft.target, pin, baselineShot);
     }
 
     await persistAnnotations();
@@ -242,9 +297,17 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     onConfirm: async (payload) => {
       store.setState({ mode: "idle" });
       reticle.hide();
-      await addPinFromDraft(payload);
+      const baselineShot =
+        pendingStyleBaselineTarget === payload.target && pendingStyleBaselinePromise
+          ? await pendingStyleBaselinePromise
+          : null;
+      pendingStyleBaselinePromise = null;
+      pendingStyleBaselineTarget = null;
+      await addPinFromDraft({ ...payload, baselineShot });
     },
     onCancel: () => {
+      pendingStyleBaselinePromise = null;
+      pendingStyleBaselineTarget = null;
       reticle.hide();
     },
   });
@@ -258,6 +321,10 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
 
   async function commitAuditFix(target, finding) {
     if (!target || !finding || !finding.fix) return null;
+    const preFixShot = await captureElementCrop(target, {
+      apiBase: cfg.apiBase || "",
+      preset: store.getState().settings.capturePreset,
+    }).catch(() => null);
     const applied = applyAuditFixLive(target, finding.fix);
     const { prop, after, summary } = finding.fix;
 
@@ -283,6 +350,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       }),
       changes: applied.changes,
       edits: applied.edits,
+      baselineShot: preFixShot,
       silentToast: true,
       relX: 0.92,
       relY: 0.14,
@@ -311,12 +379,14 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       composer.close();
       styleInspector.close(true);
       pinInspector.close();
+      visualDiff.close();
       const cur = store.getState().mode;
       const mode = cur === nextMode ? "idle" : nextMode;
       store.setState({
         mode,
         selectedPinId: null,
         spotlightPinId: null,
+        activeDiffId: null,
         viewportMenuOpen: false,
         ledgerOpen: mode === "audit" ? false : store.getState().ledgerOpen,
         groupSelection: [],
@@ -328,11 +398,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       composer.close();
       styleInspector.close(true);
       pinInspector.close();
+      visualDiff.close();
       store.setState({
         mode: "idle",
         rulerOn: false,
         selectedPinId: null,
         spotlightPinId: null,
+        activeDiffId: null,
         viewportMenuOpen: false,
         groupSelection: [],
       });
@@ -360,9 +432,10 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         composer.close();
         styleInspector.close(true);
         pinInspector.close();
+        visualDiff.close();
         reticle.hide();
       }
-      store.setState({ minimized: Boolean(val), viewportMenuOpen: false });
+      store.setState({ minimized: Boolean(val), viewportMenuOpen: false, activeDiffId: val ? null : store.getState().activeDiffId });
     },
     setDock(dock) {
       persistSettings({ dock });
@@ -465,10 +538,120 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     openStyleWorkbench(target) {
       composer.close();
       pinInspector.close();
+      visualDiff.close();
       reticle.hide();
-      store.setState({ mode: "adjust", selectedPinId: null });
+      store.setState({ mode: "adjust", selectedPinId: null, activeDiffId: null });
+      primePreEditBaseline(target);
       styleInspector.open(target);
     },
+    openComposerForTarget(target) {
+      if (!target) return;
+      styleInspector.close(true);
+      pinInspector.close();
+      visualDiff.close();
+      reticle.hide();
+      store.setState({ mode: "comment", selectedPinId: null, activeDiffId: null });
+      composer.open({ target });
+    },
+    openVisualDiff(idOrBaseline, options = {}) {
+      const st = store.getState();
+      const list = st.baselines || [];
+      let baseline = null;
+      if (idOrBaseline && typeof idOrBaseline === "object" && idOrBaseline.dataUrl) {
+        baseline = idOrBaseline;
+      } else if (typeof idOrBaseline === "string" && idOrBaseline) {
+        baseline =
+          list.find((b) => b.id === idOrBaseline || b.pinId === idOrBaseline || b.selector === idOrBaseline) ||
+          null;
+      } else {
+        baseline = list.find((b) => b.selector && locate(b.selector)) || list[0] || null;
+      }
+      if (!baseline) {
+        toasts.show(t("diffNoBaselines", "No saved baselines on this page yet"));
+        return false;
+      }
+      composer.close();
+      styleInspector.close(true);
+      pinInspector.close();
+      reticle.hide();
+      const opened = visualDiff.open(baseline, options);
+      store.setState({
+        mode: "idle",
+        selectedPinId: null,
+        spotlightPinId: null,
+        activeDiffId: opened ? baseline.id : null,
+      });
+      return opened;
+    },
+    closeVisualDiff() {
+      visualDiff.close();
+      store.setState({ activeDiffId: null });
+    },
+    toggleVisualDiff() {
+      const st = store.getState();
+      if (visualDiff.isOpen()) {
+        actions.closeVisualDiff();
+        return;
+      }
+      const list = st.baselines || [];
+      if (list.length === 0) {
+        toasts.show(t("diffNoBaselines", "No saved baselines on this page yet"));
+        return;
+      }
+      const match = list.find((b) => b.selector && locate(b.selector)) || list[0];
+      actions.openVisualDiff(match.id);
+    },
+    async acceptBaseline(id) {
+      const st = store.getState();
+      const baseline = (st.baselines || []).find((b) => b.id === id || b.pinId === id);
+      if (!baseline) return false;
+      visualDiff.close();
+      store.removeBaseline(baseline.id);
+      await baselineStore.remove(baseline.id);
+      if (baseline.pinId) {
+        const pin = store.getState().pins.find((p) => p.id === baseline.pinId);
+        if (pin && !pin.resolved) {
+          store.upsertPin({ id: pin.id, resolved: true });
+          void persistAnnotations();
+        }
+      }
+      toasts.show(t("diffAcceptedToast", "Fix verified · baseline cleared"));
+      return true;
+    },
+    async deleteBaseline(id) {
+      if (!id) return false;
+      if (store.getState().activeDiffId === id) {
+        visualDiff.close();
+      }
+      store.removeBaseline(id);
+      await baselineStore.remove(id);
+      return true;
+    },
+    async captureBaseline(target, meta = {}) {
+      if (!target) return null;
+      const shot = await captureElementCrop(target, {
+        apiBase: cfg.apiBase || "",
+        preset: store.getState().settings.capturePreset,
+      });
+      if (!shot) return null;
+      const src = inspectElementSource(target, { fresh: true });
+      const rec = await saveBaselineSnapshot(
+        target,
+        {
+          selector: cssPath(target),
+          label: quickLabel(target),
+          component: src?.component || "",
+          source: src,
+          ...meta,
+        },
+        shot
+      );
+      if (rec) {
+        toasts.show(t("baselineCapturedToast", "Baseline snapshot saved"));
+      }
+      return rec;
+    },
+    findBaselineForPin: (pin) => findBaselineForPin(store.getState().baselines, pin),
     highlightElement(target) {
       if (target) reticle.showHover(target, { rulerOn: true });
     },
@@ -488,6 +671,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   const pinsLayer = createPinsLayer(root, { store, t, actions });
   const pinLedger = createPinLedger(root, { store, t, actions });
   const auditDrawer = createAuditDrawer(root, { store, t, actions });
+  const visualDiff = createVisualDiff(root, { store, t, actions, apiBase: cfg.apiBase || "" });
   async function submitSketchAsAnnotation(sketch) {
     const shot = await captureViewportWithSketch(sketch.dataUrl, {
       apiBase: cfg.apiBase || "",
@@ -550,6 +734,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       !isOverlaySuspended(state) &&
       !composer.isOpen() &&
       !styleInspector.isOpen() &&
+      !visualDiff.isOpen() &&
       state.mode !== "draw" &&
       (state.mode === "comment" || state.mode === "adjust" || state.mode === "group" || state.rulerOn)
     );
@@ -582,7 +767,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
 
   function onClickCapture(ev) {
     const state = store.getState();
-    if (isOverlaySuspended(state) || state.mode === "draw") return;
+    if (isOverlaySuspended(state) || state.mode === "draw" || visualDiff.isOpen()) return;
     if (isOverlayNode(ev.target)) return;
 
     if (state.viewportMenuOpen) {
@@ -602,6 +787,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       const target = pickPointAt(ev.clientX, ev.clientY);
       if (!target) return;
       lockedRefEl = target;
+      primePreEditBaseline(target);
       styleInspector.open(target);
     } else if (state.mode === "group") {
       ev.preventDefault();
@@ -617,7 +803,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   }
 
   function onKeyDown(ev) {
-    if (drawStudio.isTyping()) return;
+    if (drawStudio.isTyping() || visualDiff.isOpen()) return;
     const state = store.getState();
     if (ev.key === "Alt") {
       if (!state.altMeasure) {
@@ -632,7 +818,15 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         tour.close();
         return;
       }
-      if (composer.isOpen() || styleInspector.isOpen() || pinInspector.isOpen() || state.mode !== "idle" || state.rulerOn || state.viewportMenuOpen) {
+      if (
+        composer.isOpen() ||
+        styleInspector.isOpen() ||
+        pinInspector.isOpen() ||
+        visualDiff.isOpen() ||
+        state.mode !== "idle" ||
+        state.rulerOn ||
+        state.viewportMenuOpen
+      ) {
         ev.preventDefault();
         actions.exitMode();
       } else if (state.ledgerOpen) {
@@ -706,6 +900,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     pinLedger.render();
     auditDrawer.render();
     pinInspector.refresh();
+    visualDiff.refresh();
     tour.refresh();
     return true;
   }
@@ -811,6 +1006,25 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     if (store.getState().pins.length === 0) stopDeliveredPoll();
   }
 
+  async function hydrateBaselinesOnBoot() {
+    try {
+      const saved = await baselineStore.listForPage(currentPageKey);
+      if (!saved.length) return;
+      store.setBaselines(saved);
+      if (baselineSavedInSession || store.getState().minimized) return;
+      const firstMatch = saved.find((b) => b.selector && locate(b.selector));
+      if (!firstMatch) return;
+      toasts.show(t("baselinesReadyToast", "{n} baseline snapshot(s) ready to compare", { n: saved.length }), {
+        actionLabel: t("diffCompare", "Compare"),
+        action: () => actions.openVisualDiff(firstMatch.id),
+        timeout: 6500,
+      });
+    } catch {
+    }
+  }
+
+  void hydrateBaselinesOnBoot();
+
   void syncStateFromBridge({ hydratePins: true }).then((res) => {
     if (!res || typeof res !== "object") return;
     if (Array.isArray(res.annotations) && res.annotations.length > 0) {
@@ -821,6 +1035,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     store,
     actions,
     tour,
+    visualDiff,
     applySettings: applyExternalSettings,
     syncSettings: () => syncStateFromBridge(),
     openTour: (chapterIdx = 0) => {
@@ -845,6 +1060,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       pinLedger.destroy();
       auditDrawer.destroy();
       drawStudio.destroy();
+      visualDiff.destroy();
       reticle.destroy();
       tour.close();
       toasts.destroy();

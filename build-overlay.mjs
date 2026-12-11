@@ -16,6 +16,7 @@ const MODULES = [
   "core/css-engine.js",
   "core/draw-engine.js",
   "core/capture.js",
+  "core/baseline-diff.js",
   "core/store.js",
   "core/hyperframes.js",
   "core/raf.js",
@@ -32,6 +33,7 @@ const MODULES = [
   "ui/style-inspector.js",
   "ui/audit-drawer.js",
   "ui/draw-studio.js",
+  "ui/visual-diff.js",
   "index.js",
 ];
 

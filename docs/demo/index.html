@@ -445,6 +445,69 @@
     background: #14161b;
     box-shadow: 0 8px 20px rgba(20, 22, 27, 0.25);
   }
+  .workspace-head-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .workspace-head-row .section-head {
+    margin-bottom: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    flex: 1 1 360px;
+  }
+  .patch-sim-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .patch-sim-btn {
+    height: 34px;
+    padding: 0 13px;
+    border-radius: 9px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-card);
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  .patch-sim-btn:hover {
+    border-color: var(--brand-vermilion);
+    color: var(--brand-vermilion);
+  }
+  .patch-sim-btn.is-applied {
+    background: #15803d;
+    border-color: #15803d;
+    color: #ffffff;
+  }
+  .patch-sim-btn.is-applied:hover {
+    background: #166534;
+    color: #ffffff;
+  }
+  /* Simulated Agent Patch (persisted across reload to test Before/After Visual Diff) */
+  body.demo-agent-patched #billing-card {
+    border-color: rgba(21, 128, 61, 0.42);
+    background: linear-gradient(180deg, #ffffff 0%, #f1faf4 100%);
+    box-shadow: 0 16px 38px -14px rgba(21, 128, 61, 0.22);
+  }
+  body.demo-agent-patched #hero-cta-btn {
+    border-radius: 999px;
+    background: #15803d;
+    padding: 0 26px;
+    box-shadow: 0 8px 20px rgba(21, 128, 61, 0.3);
+  }
+  body.demo-agent-patched #plan-heading {
+    color: #15803d;
+  }
 
   /* Box-Model & Spacing Strip */
   .layout-strip {
@@ -698,9 +761,14 @@
   </section>
 
   <section id="workspace">
-    <div class="section-head">
-      <h2>Interactive Product Surface</h2>
-      <p>Try Style Workbench (V) on the plan card to test Design Tokens, Force :hover, and live CSS diffs.</p>
+    <div class="workspace-head-row">
+      <div class="section-head">
+        <h2>Interactive Product Surface</h2>
+        <p>Pin an element, then simulate an agent patch &amp; reload to inspect the live Before / After visual diff.</p>
+      </div>
+      <div class="patch-sim-actions">
+        <button class="patch-sim-btn" id="simulate-agent-patch" type="button">Simulate Agent Patch &amp; Reload</button>
+      </div>
     </div>
 
     <div class="workspace-grid">
@@ -1004,6 +1072,45 @@
     document.getElementById("launch-tour-section").addEventListener("click", () => {
       window.__LR_OVERLAY__?.openTour?.(0);
     });
+
+    // Persistent simulated agent patch so Before/After Visual Diff works across real reloads
+    (function setupAgentPatchSimulator() {
+      const PATCH_KEY = "dsh-redline.demo.agentPatch";
+      const patchBtn = document.getElementById("simulate-agent-patch");
+      const heroBtn = document.getElementById("hero-cta-btn");
+      const planHeading = document.getElementById("plan-heading");
+      if (!patchBtn) return;
+
+      let patched = false;
+      try {
+        patched = localStorage.getItem(PATCH_KEY) === "1";
+      } catch {
+      }
+
+      function applyPatchState(active) {
+        document.body.classList.toggle("demo-agent-patched", active);
+        if (heroBtn) {
+          heroBtn.textContent = active ? "Start Studio Plan" : "Upgrade Workspace";
+        }
+        if (planHeading) {
+          planHeading.textContent = active ? "Atelier Studio Pro" : "Atelier Studio Team";
+        }
+        patchBtn.classList.toggle("is-applied", active);
+        patchBtn.textContent = active ? "Reset Agent Patch & Reload" : "Simulate Agent Patch & Reload";
+      }
+
+      applyPatchState(patched);
+
+      patchBtn.addEventListener("click", () => {
+        const next = !patched;
+        try {
+          if (next) localStorage.setItem(PATCH_KEY, "1");
+          else localStorage.removeItem(PATCH_KEY);
+        } catch {
+        }
+        window.location.reload();
+      });
+    })();
 
     // Attach realistic framework dev metadata fixtures so the playground showcases
     // direct React 18, Next.js React 19 RSC, Vue 3, and Svelte 5 source-file mapping live.

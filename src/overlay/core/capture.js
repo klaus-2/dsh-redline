@@ -79,7 +79,7 @@ function readBlobAsDataUrl(blob) {
   });
 }
 
-function loadImageElement(src) {
+export function loadImageElement(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -175,6 +175,7 @@ export async function captureElementCrop(el, options = {}) {
   const apiBase = options.apiBase || "";
   const padding = Number.isFinite(options.padding) ? options.padding : 28;
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4200;
+  const match = options.matchBaseline && typeof options.matchBaseline === "object" ? options.matchBaseline : null;
 
   const h2c = await loadHtml2Canvas(apiBase);
   if (!h2c) return null;
@@ -182,21 +183,55 @@ export async function captureElementCrop(el, options = {}) {
   const rect = el.getBoundingClientRect();
   const scrollX = window.scrollX || 0;
   const scrollY = window.scrollY || 0;
-  const cropX = Math.max(0, Math.floor(rect.left + scrollX - padding));
-  const cropY = Math.max(0, Math.floor(rect.top + scrollY - padding));
-  const cropW = Math.max(24, Math.min(window.innerWidth, Math.ceil(rect.width + padding * 2)));
-  const cropH = Math.max(24, Math.min(window.innerHeight, Math.ceil(rect.height + padding * 2)));
+  const elDocLeft = rect.left + scrollX;
+  const elDocTop = rect.top + scrollY;
+
+  let cropX;
+  let cropY;
+  let cropW;
+  let cropH;
+  if (match && Number.isFinite(match.width) && Number.isFinite(match.height) && match.width >= 24 && match.height >= 24) {
+    const offX = Number.isFinite(match.offsetX) ? match.offsetX : padding;
+    const offY = Number.isFinite(match.offsetY) ? match.offsetY : padding;
+    cropX = Math.max(0, Math.floor(elDocLeft - offX));
+    cropY = Math.max(0, Math.floor(elDocTop - offY));
+    cropW = Math.max(24, Math.min(window.innerWidth, Math.ceil(match.width)));
+    cropH = Math.max(24, Math.min(window.innerHeight, Math.ceil(match.height)));
+  } else {
+    cropX = Math.max(0, Math.floor(elDocLeft - padding));
+    cropY = Math.max(0, Math.floor(elDocTop - padding));
+    cropW = Math.max(24, Math.min(window.innerWidth, Math.ceil(rect.width + padding * 2)));
+    cropH = Math.max(24, Math.min(window.innerHeight, Math.ceil(rect.height + padding * 2)));
+  }
+
+  const offsetX = Math.round(elDocLeft - cropX);
+  const offsetY = Math.round(elDocTop - cropY);
+  const elWidth = Math.max(1, Math.round(rect.width));
+  const elHeight = Math.max(1, Math.round(rect.height));
+
+  const resolvedBg = (() => {
+    try {
+      const bodyBg = window.getComputedStyle(document.body)?.backgroundColor;
+      if (bodyBg && bodyBg !== "rgba(0, 0, 0, 0)" && bodyBg !== "transparent") return bodyBg;
+      const docBg = window.getComputedStyle(document.documentElement)?.backgroundColor;
+      if (docBg && docBg !== "rgba(0, 0, 0, 0)" && docBg !== "transparent") return docBg;
+    } catch {
+    }
+    return "#ffffff";
+  })();
 
   const renderTask = h2c(document.body, {
     x: cropX,
     y: cropY,
     width: cropW,
     height: cropH,
+    scrollX: 0,
+    scrollY: 0,
     scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
     useCORS: true,
     allowTaint: false,
     logging: false,
-    backgroundColor: null,
+    backgroundColor: resolvedBg,
     ignoreElements: (node) => isOverlayNode(node),
   });
 
@@ -208,7 +243,17 @@ export async function captureElementCrop(el, options = {}) {
     const raw = canvas.toDataURL("image/jpeg", preset.quality);
     const dataUrl = await shrinkShot(raw, preset.maxEdge, preset.quality);
     const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
-    return { dataUrl, thumbUrl, width: cropW, height: cropH };
+    return {
+      dataUrl,
+      thumbUrl,
+      width: cropW,
+      height: cropH,
+      offsetX,
+      offsetY,
+      elWidth,
+      elHeight,
+      padding,
+    };
   } catch {
     return null;
   }

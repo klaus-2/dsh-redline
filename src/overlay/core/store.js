@@ -161,6 +161,8 @@ export function createStore(initial = {}) {
     auditFindings: [],
     groupSelection: [],
     pins: Array.isArray(initial.pins) ? initial.pins : [],
+    baselines: Array.isArray(initial.baselines) ? initial.baselines : [],
+    activeDiffId: null,
     settings: mergedSettings,
     toasts: [],
     ...initial,
@@ -235,16 +237,50 @@ export function createStore(initial = {}) {
       state = { ...state, pins: nextPins };
       emit(["pins"]);
     },
+    setBaselines(list) {
+      const next = Array.isArray(list) ? list : [];
+      const activeExists = state.activeDiffId && next.some((b) => b.id === state.activeDiffId);
+      state = {
+        ...state,
+        baselines: next,
+        activeDiffId: activeExists ? state.activeDiffId : null,
+      };
+      emit(["baselines", "activeDiffId"]);
+      return next;
+    },
+    upsertBaseline(record) {
+      if (!record || !record.id) return null;
+      const filtered = state.baselines.filter(
+        (b) =>
+          b.id !== record.id &&
+          !(record.pinId && b.pinId === record.pinId) &&
+          !(record.selector && b.selector === record.selector)
+      );
+      const next = [record, ...filtered];
+      state = { ...state, baselines: next };
+      emit(["baselines"]);
+      return record;
+    },
+    removeBaseline(id) {
+      if (!id) return false;
+      const next = state.baselines.filter((b) => b.id !== id && b.pinId !== id);
+      if (next.length === state.baselines.length) return false;
+      const nextActive = state.activeDiffId === id ? null : state.activeDiffId;
+      state = { ...state, baselines: next, activeDiffId: nextActive };
+      emit(["baselines", "activeDiffId"]);
+      return true;
+    },
     resetTransient() {
       state = {
         ...state,
         mode: "idle",
         selectedPinId: null,
         spotlightPinId: null,
+        activeDiffId: null,
         viewportMenuOpen: false,
         groupSelection: [],
       };
-      emit(["mode", "selectedPinId", "spotlightPinId", "viewportMenuOpen", "groupSelection"]);
+      emit(["mode", "selectedPinId", "spotlightPinId", "activeDiffId", "viewportMenuOpen", "groupSelection"]);
     },
   };
 }

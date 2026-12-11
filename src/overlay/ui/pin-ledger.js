@@ -1,6 +1,7 @@
 import { el, clear, svgIcon } from "./dom-builder.js";
 import { locate } from "../core/dom.js";
 import { formatSourceSummary } from "../core/component-source.js";
+import { findBaselineForPin } from "../core/baseline-diff.js";
 
 export function createPinLedger(root, { store, t, actions }) {
   let drawerEl = null;
@@ -29,6 +30,7 @@ export function createPinLedger(root, { store, t, actions }) {
     const allPins = (state.pins || []).filter((p) => p.kind !== "draw");
     const openPins = allPins.filter((p) => !p.resolved);
     const resolvedPins = allPins.filter((p) => p.resolved);
+    const baselines = Array.isArray(state.baselines) ? state.baselines : [];
     const filter = state.ledgerFilter || "all";
     const visible =
       filter === "open" ? openPins : filter === "resolved" ? resolvedPins : allPins;
@@ -53,11 +55,100 @@ export function createPinLedger(root, { store, t, actions }) {
       filterTab("all", `${t("all", "All")} (${allPins.length})`, filter),
       filterTab("open", `${t("open", "Open")} (${openPins.length})`, filter),
       filterTab("resolved", `${t("resolvedStatus", "Resolved")} (${resolvedPins.length})`, filter),
+      filterTab("baselines", `${t("diffTabBaselines", "Diffs")} (${baselines.length})`, filter),
     ]);
 
     const body = el("div", { class: "rl-drawer-body" });
 
-    if (!visible.length) {
+    if (filter === "baselines") {
+      if (!baselines.length) {
+        body.appendChild(
+          el("div", { class: "rl-empty-state" }, [
+            svgIcon("compare", 22),
+            el("div", { style: { fontWeight: "600", color: "var(--rl-text)" }, text: t("diffEmptyTitle", "No saved baselines yet") }),
+            el("div", { style: { fontSize: "12px" }, text: t("diffEmptyHint", "Drop a pin or style edit to save a Before snapshot automatically. After reload, compare Before vs After live.") }),
+          ])
+        );
+      } else {
+        for (const base of baselines) {
+          const isCurrent = state.activeDiffId === base.id;
+          const srcText = formatSourceSummary(base.source) || (base.component ? `<${base.component}>` : "");
+          const capturedTime = base.capturedAt ? new Date(base.capturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+          const item = el(
+            "div",
+            {
+              class: `rl-list-item${isCurrent ? " is-selected" : ""}`,
+              onMouseenter: () => {
+                const target = base.selector ? locate(base.selector) : null;
+                if (target) actions.highlightElement(target);
+              },
+              onMouseleave: () => actions.clearHighlight(),
+            },
+            [
+              el("div", { class: "rl-baseline-card" }, [
+                base.thumbUrl || base.dataUrl
+                  ? el("img", {
+                      class: "rl-baseline-thumb",
+                      src: base.thumbUrl || base.dataUrl,
+                      alt: t("diffBeforeAlt", "Before baseline snapshot"),
+                    })
+                  : null,
+                el("div", { class: "rl-baseline-info" }, [
+                  el("div", { class: "rl-list-top" }, [
+                    el("span", {
+                      style: {
+                        fontSize: "12.5px",
+                        fontWeight: "600",
+                        color: "var(--rl-text)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      },
+                      text: base.label || base.selector || t("pseudoElement", "Element"),
+                    }),
+                    el("div", { class: "rl-pop-actions" }, [
+                      el("button", {
+                        class: "rl-icon-btn",
+                        type: "button",
+                        title: t("diffAcceptTitle", "Mark fix verified and clear baseline"),
+                        onClick: () => actions.acceptBaseline(base.id),
+                      }, [svgIcon("check", 14)]),
+                      el("button", {
+                        class: "rl-icon-btn is-danger",
+                        type: "button",
+                        title: t("delete", "Delete"),
+                        onClick: () => actions.deleteBaseline(base.id),
+                      }, [svgIcon("trash", 14)]),
+                    ]),
+                  ]),
+                  srcText ? el("div", { class: "rl-list-source", title: base.source?.location || srcText, text: srcText }) : null,
+                  base.comment ? el("div", { class: "rl-list-text", text: base.comment }) : null,
+                ]),
+              ]),
+              el("div", { class: "rl-list-foot" }, [
+                el("span", {
+                  class: "rl-mono",
+                  text: `${base.elWidth || base.width}×${base.elHeight || base.height}px${capturedTime ? ` · ${capturedTime}` : ""}`,
+                }),
+                el("button", {
+                  class: `rl-btn is-sm${isCurrent ? "" : " is-primary"}`,
+                  type: "button",
+                  onClick: () => {
+                    if (isCurrent) {
+                      actions.closeVisualDiff();
+                    } else {
+                      store.setState({ ledgerOpen: false });
+                      actions.openVisualDiff(base.id);
+                    }
+                  },
+                }, [svgIcon("compare", 13), el("span", { text: isCurrent ? t("close", "Close") : t("diffCompare", "Compare") })]),
+              ]),
+            ]
+          );
+          body.appendChild(item);
+        }
+      }
+    } else if (!visible.length) {
       body.appendChild(
         el("div", { class: "rl-empty-state" }, [
           svgIcon("comment", 22),
@@ -71,6 +162,7 @@ export function createPinLedger(root, { store, t, actions }) {
         const idxCls = ["rl-list-idx"];
         if (pin.resolved) idxCls.push("is-resolved");
         else if (pin.kind === "style") idxCls.push("is-style");
+        const matchedBaseline = findBaselineForPin(baselines, pin);
 
         const summary =
           pin.comment ||
@@ -130,12 +222,25 @@ export function createPinLedger(root, { store, t, actions }) {
                 pin.kind || "comment"
               )}${pin.changes?.length ? ` · ${pin.changes.length} Δ` : ""}`,
             }),
-            el("button", {
-              class: "rl-btn is-ghost is-sm",
-              type: "button",
-              text: t("inspect", "Inspect"),
-              onClick: () => actions.jumpToPin(pin.id),
-            }),
+            el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } }, [
+              matchedBaseline
+                ? el("button", {
+                    class: "rl-btn is-ghost is-sm",
+                    type: "button",
+                    title: t("diffCompareBeforeAfter", "Compare Before / After"),
+                    onClick: () => {
+                      store.setState({ ledgerOpen: false });
+                      actions.openVisualDiff(matchedBaseline.id);
+                    },
+                  }, [svgIcon("compare", 12), el("span", { text: t("diffShort", "Diff") })])
+                : null,
+              el("button", {
+                class: "rl-btn is-ghost is-sm",
+                type: "button",
+                text: t("inspect", "Inspect"),
+                onClick: () => actions.jumpToPin(pin.id),
+              }),
+            ]),
           ]),
         ]);
 

@@ -184,8 +184,9 @@ export function createDock(root, { store, t, actions }) {
   function render() {
     if (magnetic.isDragging()) return;
     const state = store.getState();
-    const { settings, mode, rulerOn, pinsHidden, minimized, pins, ledgerOpen, viewportWidth } = state;
+    const { settings, mode, rulerOn, pinsHidden, minimized, pins, baselines, activeDiffId, ledgerOpen, viewportWidth } = state;
     const openCount = pins.filter((p) => !p.resolved && p.kind !== "draw").length;
+    const baselineCount = Array.isArray(baselines) ? baselines.length : 0;
 
     dockEl.setAttribute("aria-label", t("toolbarAria", "Redline Atelier Toolbar"));
 
@@ -305,6 +306,22 @@ export function createDock(root, { store, t, actions }) {
       [svgIcon("ledger", 15), el("span", { class: "rl-count", text: String(openCount) })]
     );
 
+    const diffBtn =
+      baselineCount > 0
+        ? el(
+            "button",
+            {
+              class: `rl-tool-btn has-count has-diff-ready${activeDiffId ? " is-active" : ""}`,
+              type: "button",
+              title: t("toolVisualDiff", "Before / After Visual Diff ({n} baseline)", { n: baselineCount }),
+              "aria-label": t("toolVisualDiff", "Before / After Visual Diff ({n} baseline)", { n: baselineCount }),
+              "aria-pressed": String(Boolean(activeDiffId)),
+              onClick: () => actions.toggleVisualDiff(),
+            },
+            [svgIcon("compare", 15), el("span", { class: "rl-count is-diff", text: String(baselineCount) })]
+          )
+        : null;
+
     vpAnchorBtn = toolBtn({
       icon: "viewport",
       iconOnly: !viewportWidth,
@@ -348,6 +365,7 @@ export function createDock(root, { store, t, actions }) {
     dockEl.appendChild(rulerBtn);
     dockEl.appendChild(auditBtn);
     dockEl.appendChild(ledgerBtn);
+    if (diffBtn) dockEl.appendChild(diffBtn);
     dockEl.appendChild(el("span", { class: "rl-divider" }));
     dockEl.appendChild(vpAnchorBtn);
     dockEl.appendChild(themeBtn);
