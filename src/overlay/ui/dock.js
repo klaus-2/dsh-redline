@@ -1028,6 +1028,7 @@ export function createDock(root, { store, t, actions }) {
       hasDiff: baselineCount > 0,
       vpTag: vpShortTag,
       isRecording: Boolean(state.reproRecording),
+      edgeMargin: vw <= 680 ? 12 : 20,
     };
     const nominalLayout = resolveDockLayout(layoutArgs);
     const isCornerDocked =

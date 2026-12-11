@@ -60,7 +60,7 @@ export function resolveDockLayout({
   edgeMargin = 20,
   forcedTier = null,
 } = {}) {
-  const vw = Math.max(240, Number(viewportWidth) || 1280);
+  const vw = Math.max(240, Math.floor(Number(viewportWidth) || 1280));
   const available = Math.max(220, vw - edgeMargin * 2);
 
   const labelUnits = Array.isArray(primaryLabels)
