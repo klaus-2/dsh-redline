@@ -664,8 +664,95 @@
     color: #d7dce6;
   }
 
+  /* Micro-Repro Bug Lab */
+  .repro-lab-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .repro-lab-card {
+    background: var(--surface-card);
+    border: 1px solid var(--line-hair);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: var(--shadow-soft);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .repro-lab-card h3 {
+    font-family: "Bricolage Grotesque", sans-serif;
+    font-size: 16px;
+    color: var(--ink-primary);
+  }
+  .repro-lab-card p {
+    font-size: 13.5px;
+    color: var(--ink-secondary);
+    margin-top: 4px;
+  }
+  .repro-lab-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .repro-trigger-btn {
+    height: 36px;
+    padding: 0 13px;
+    border-radius: 9px;
+    border: 1px solid var(--line-strong);
+    background: var(--ink-primary);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 140ms ease, transform 120ms ease;
+  }
+  .repro-trigger-btn:hover { background: var(--brand-vermilion); border-color: var(--brand-vermilion); }
+  .repro-trigger-btn:active { transform: scale(0.98); }
+  .repro-trigger-btn.is-ghost {
+    background: var(--surface-subtle);
+    color: var(--ink-primary);
+    border-color: var(--line-hair);
+  }
+  .repro-trigger-btn.is-ghost:hover {
+    background: #e4e0d6;
+    border-color: var(--line-strong);
+  }
+  .repro-status-line {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line-hair);
+  }
+  .repro-status-line.is-err {
+    color: var(--brand-vermilion);
+    background: rgba(200, 20, 36, 0.06);
+    border-color: rgba(200, 20, 36, 0.24);
+  }
+  .repro-popover-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #14161b;
+    color: #f6f4ef;
+    font-size: 12.5px;
+    display: none;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    transition: transform 150ms ease, opacity 150ms ease;
+  }
+  .repro-popover-box[data-state="open"] {
+    display: flex;
+  }
+
   @media (max-width: 900px) {
-    .hero, .workspace-grid { grid-template-columns: 1fr; }
+    .hero, .workspace-grid, .repro-lab-grid { grid-template-columns: 1fr; }
     .layout-strip, .qa-grid { grid-template-columns: 1fr; }
     .keys-strip { grid-template-columns: repeat(2, 1fr); }
     .nav-links { display: none; }
@@ -688,6 +775,7 @@
     <nav class="nav-links" aria-label="Playground sections">
       <a href="#tour">Tour</a>
       <a href="#workspace">Workspace</a>
+      <a href="#repro-lab">Repro Lab</a>
       <a href="#box-model">Box Model</a>
       <a href="#a11y-lab">A11y Lab</a>
       <a href="#shortcuts">Shortcuts</a>
@@ -710,6 +798,7 @@
       </p>
       <div class="hero-actions">
         <button class="btn-primary" type="button" id="launch-comment">Drop a Pin (C)</button>
+        <button class="btn-secondary" type="button" id="launch-repro">Record Bug Repro (B)</button>
         <button class="btn-secondary" type="button" id="launch-style">Style Workbench (V)</button>
         <button class="btn-secondary" type="button" id="launch-audit">Run A11y Audit (A)</button>
         <button class="btn-secondary" type="button" id="launch-tour">Product Tour</button>
@@ -855,6 +944,42 @@
     </div>
   </section>
 
+  <section id="repro-lab">
+    <div class="section-head">
+      <h2>Micro-Repro Bug Lab (3–8s + Trace)</h2>
+      <p>Press <strong>B</strong> or click <strong>Repro</strong> in the dock, trigger a real 422/503 API failure or hover/modal flicker below, then stop to attach the structured timeline to a pin.</p>
+    </div>
+
+    <div class="repro-lab-grid">
+      <article class="repro-lab-card" id="repro-checkout-card" data-testid="repro-checkout-card">
+        <div>
+          <h3>Checkout Race Condition &amp; 422 / 503 API Error</h3>
+          <p>Single-click submits an invalid coupon (HTTP 422 + console error). Double-click rapidly to fire overlapping requests and trigger a 503 lock race condition.</p>
+        </div>
+        <div class="repro-lab-controls">
+          <button class="repro-trigger-btn" id="repro-checkout-btn" data-testid="repro-checkout-submit" type="button">Apply Coupon &amp; Pay</button>
+          <button class="repro-trigger-btn is-ghost" id="repro-race-burst-btn" type="button">Trigger 2× Race Burst</button>
+        </div>
+        <div class="repro-status-line" id="repro-checkout-status" role="status">Idle — ready to record interaction + network trace</div>
+      </article>
+
+      <article class="repro-lab-card" id="repro-modal-card" data-testid="repro-modal-card">
+        <div>
+          <h3>Hover / Modal Flicker &amp; Quote 503</h3>
+          <p>Toggle the popover rapidly or simulate an animation state oscillation to inspect captured DOM mutations, hover dwells, and upstream 503 latency.</p>
+        </div>
+        <div class="repro-lab-controls">
+          <button class="repro-trigger-btn" id="repro-modal-toggle" data-testid="repro-modal-toggle" type="button" aria-expanded="false">Toggle Pricing Popover</button>
+          <button class="repro-trigger-btn is-ghost" id="repro-flicker-btn" type="button">Simulate Modal Flicker</button>
+        </div>
+        <div class="repro-popover-box" id="repro-pricing-popover" role="dialog" data-state="closed" aria-hidden="true">
+          <span>Live quote fetch failed (503 upstream timeout)</span>
+          <button class="repro-trigger-btn is-ghost" id="repro-popover-close" type="button" style="height:26px;padding:0 9px;font-size:11.5px;">Close</button>
+        </div>
+      </article>
+    </div>
+  </section>
+
   <section id="a11y-lab">
     <div class="section-head">
       <h2>Live A11y Audit Lab</h2>
@@ -896,6 +1021,7 @@
 
     <div class="keys-strip">
       <div class="key-item"><span>Comment Pin</span><kbd>C</kbd></div>
+      <div class="key-item"><span>Bug Micro-Repro</span><kbd>B</kbd></div>
       <div class="key-item"><span>Style Workbench</span><kbd>V</kbd></div>
       <div class="key-item"><span>Vector Draw Studio</span><kbd>D</kbd></div>
       <div class="key-item"><span>Multi-Element Group</span><kbd>G</kbd></div>
@@ -1015,7 +1141,7 @@
         }
         if (type !== "state.get") {
           const compact = JSON.parse(JSON.stringify(payload || {}, (k, v) => {
-            if ((k === "screenshot" || k === "image") && typeof v === "string" && v.length > 90) {
+            if ((k === "screenshot" || k === "image" || k === "thumbUrl" || k === "dataUrl") && typeof v === "string" && v.length > 90) {
               return v.slice(0, 64) + "… (" + v.length + " chars)";
             }
             return v;
@@ -1057,6 +1183,9 @@
     document.getElementById("launch-comment").addEventListener("click", () => {
       window.__LR_OVERLAY__?.actions?.toggleMode("comment");
     });
+    document.getElementById("launch-repro").addEventListener("click", () => {
+      window.__LR_OVERLAY__?.actions?.startReproRecording?.();
+    });
     document.getElementById("launch-style").addEventListener("click", () => {
       const card = document.getElementById("billing-card");
       if (card && window.__LR_OVERLAY__?.actions?.openStyleWorkbench) {
@@ -1072,6 +1201,85 @@
     document.getElementById("launch-tour-section").addEventListener("click", () => {
       window.__LR_OVERLAY__?.openTour?.(0);
     });
+
+    // Micro-Repro Bug Lab triggers (real HTTP 422/503 + console error + DOM flicker)
+    (function setupReproBugLab() {
+      const checkoutBtn = document.getElementById("repro-checkout-btn");
+      const raceBtn = document.getElementById("repro-race-burst-btn");
+      const statusEl = document.getElementById("repro-checkout-status");
+      const modalToggle = document.getElementById("repro-modal-toggle");
+      const flickerBtn = document.getElementById("repro-flicker-btn");
+      const popoverEl = document.getElementById("repro-pricing-popover");
+      const popoverClose = document.getElementById("repro-popover-close");
+
+      async function runCheckoutAttempt() {
+        if (statusEl) {
+          statusEl.className = "repro-status-line";
+          statusEl.textContent = "POST /api/demo/checkout…";
+        }
+        try {
+          const res = await fetch("/api/demo/checkout", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ plan: "studio", coupon: "REDLINE26" }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            console.error(`Checkout failed (${res.status} ${data.code || "ERR"}): ${data.error || "Request rejected"}`);
+            if (statusEl) {
+              statusEl.className = "repro-status-line is-err";
+              statusEl.textContent = `HTTP ${res.status} · ${data.code || "ERROR"} — ${data.error || "Failed"}`;
+            }
+          }
+        } catch (err) {
+          console.error("Checkout network error:", err?.message || err);
+        }
+      }
+
+      if (checkoutBtn) {
+        checkoutBtn.addEventListener("click", () => {
+          void runCheckoutAttempt();
+        });
+      }
+      if (raceBtn) {
+        raceBtn.addEventListener("click", () => {
+          void runCheckoutAttempt();
+          setTimeout(() => void runCheckoutAttempt(), 45);
+        });
+      }
+
+      function setPopoverOpen(open) {
+        if (!popoverEl || !modalToggle) return;
+        popoverEl.setAttribute("data-state", open ? "open" : "closed");
+        popoverEl.setAttribute("aria-hidden", open ? "false" : "true");
+        modalToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+
+      if (modalToggle) {
+        modalToggle.addEventListener("click", async () => {
+          const next = popoverEl?.getAttribute("data-state") !== "open";
+          setPopoverOpen(next);
+          if (next) {
+            const res = await fetch("/api/demo/slow-fail").catch(() => null);
+            if (res && !res.ok) {
+              console.warn(`Pricing quote fallback triggered after HTTP ${res.status}`);
+            }
+          }
+        });
+      }
+      if (popoverClose) {
+        popoverClose.addEventListener("click", () => setPopoverOpen(false));
+      }
+      if (flickerBtn) {
+        flickerBtn.addEventListener("click", () => {
+          setPopoverOpen(true);
+          setTimeout(() => setPopoverOpen(false), 90);
+          setTimeout(() => setPopoverOpen(true), 180);
+          setTimeout(() => setPopoverOpen(false), 270);
+          setTimeout(() => setPopoverOpen(true), 360);
+        });
+      }
+    })();
 
     // Persistent simulated agent patch so Before/After Visual Diff works across real reloads
     (function setupAgentPatchSimulator() {

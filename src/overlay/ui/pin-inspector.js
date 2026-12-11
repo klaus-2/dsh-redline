@@ -4,6 +4,7 @@ import { inspectElementSource, frameworkDisplayName, hasSourceInfo } from "../co
 import { placePopover, roundPx } from "../core/geometry.js";
 import { buildCssPatch } from "../core/css-engine.js";
 import { auditElement, imageFormatHint, imageScaleNote } from "../core/color-a11y.js";
+import { buildReproCard } from "./repro-card.js";
 
 export function createPinInspector(root, { store, t, actions }) {
   let card = null;
@@ -253,6 +254,29 @@ export function createPinInspector(root, { store, t, actions }) {
         );
       }
 
+      // Micro-Repro Bug Trace / Clip Card
+      if (latest.repro) {
+        const reproCard = buildReproCard(latest.repro, {
+          t,
+          compact: false,
+          onCopy: () => actions.toast(t("reproCopied", "Micro-repro timeline copied")),
+          onRerecord: () => {
+            close();
+            actions.startReproRecording({ pinId: latest.id, anchorTarget: liveTarget || null });
+          },
+          onRemove: () => {
+            actions.removePinRepro(latest.id);
+            renderContent();
+          },
+          onHighlightSelector: (sel) => {
+            const node = locate(sel);
+            if (node) actions.highlightElement(node);
+          },
+          onClearHighlight: () => actions.clearHighlight(),
+        });
+        if (reproCard) body.appendChild(reproCard);
+      }
+
       // CSS Diff Table + Copy CSS / Copy Selector
       const patchCss = buildCssPatch(latest);
       if (Array.isArray(latest.changes) && latest.changes.length) {
@@ -323,6 +347,19 @@ export function createPinInspector(root, { store, t, actions }) {
               },
             }, [svgIcon("sliders", 13), el("span", { text: t("tweakStyle", "Tweak CSS") })])
           : null,
+        el("button", {
+          class: "rl-btn is-sm",
+          type: "button",
+          onClick: () => {
+            close();
+            actions.startReproRecording({ pinId: latest.id, anchorTarget: liveTarget || null });
+          },
+        }, [
+          svgIcon("record", 13),
+          el("span", {
+            text: latest.repro ? t("reproRerecord", "Record again") : t("reproAttachBtn", "Record Repro"),
+          }),
+        ]),
       ]);
       body.appendChild(copyRow);
 
@@ -457,17 +494,21 @@ export function createPinInspector(root, { store, t, actions }) {
     root.appendChild(card);
     renderContent();
 
+    const hasRepro = Boolean(pin.repro);
+    if (hasRepro) card.classList.add("is-wide");
     const anchorRect = target
       ? target.getBoundingClientRect()
       : { left: 120, top: 120, right: 160, bottom: 160, width: 40, height: 40 };
-    const cardH = Math.min(480, Math.max(360, window.innerHeight - 130));
+    const cardW = hasRepro ? 396 : 356;
+    const cardH = Math.min(hasRepro ? 560 : 480, Math.max(320, window.innerHeight - 118));
     const pos = placePopover(
       anchorRect,
-      { width: 356, height: cardH },
-      { width: window.innerWidth, height: Math.max(380, window.innerHeight - 104) }
+      { width: cardW, height: cardH },
+      { width: window.innerWidth, height: Math.max(340, window.innerHeight - 98) }
     );
+    card.style.maxHeight = `${Math.round(cardH)}px`;
     card.style.left = `${Math.round(pos.left)}px`;
-    card.style.top = `${Math.round(Math.max(12, Math.min(pos.top, window.innerHeight - 102 - cardH)))}px`;
+    card.style.top = `${Math.round(Math.max(12, Math.min(pos.top, window.innerHeight - 96 - cardH)))}px`;
   }
 
   return {

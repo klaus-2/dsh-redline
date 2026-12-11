@@ -100,6 +100,8 @@ export async function createDevServer(options = {}) {
     Number.isInteger(redlinePortOpt) ? { port: redlinePortOpt } : {}
   );
 
+  let lastDemoCheckoutAt = 0;
+
   const server = createServer(async (req, res) => {
     try {
       const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -107,6 +109,44 @@ export async function createDevServer(options = {}) {
 
       if (pathname.startsWith("/.lr/") || pathname === "/.lr" || pathname.startsWith("/p/")) {
         forwardToRedline(req, res, redlineServer.port);
+        return;
+      }
+
+      if (pathname === "/api/demo/checkout" && req.method === "POST") {
+        const now = Date.now();
+        const isRace = now - lastDemoCheckoutAt < 750;
+        lastDemoCheckoutAt = now;
+        await readBody(req).catch(() => Buffer.alloc(0));
+        const delayMs = isRace ? 190 : 120;
+        await new Promise((r) => setTimeout(r, delayMs));
+        const status = isRace ? 503 : 422;
+        const payload = JSON.stringify(
+          isRace
+            ? { ok: false, code: "RACE_LOCK_TIMEOUT", error: "Concurrent checkout request rejected (lock held by previous submit)" }
+            : { ok: false, code: "COUPON_INVALID", error: "Promo code REDLINE26 expired or incompatible with active bundle" }
+        );
+        res.writeHead(status, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": String(Buffer.byteLength(payload)),
+          "cache-control": "no-store"
+        });
+        res.end(payload);
+        return;
+      }
+
+      if (pathname === "/api/demo/slow-fail" && req.method === "GET") {
+        await new Promise((r) => setTimeout(r, 150));
+        const payload = JSON.stringify({
+          ok: false,
+          code: "PRICING_UPSTREAM_503",
+          error: "Live pricing quote service timed out"
+        });
+        res.writeHead(503, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": String(Buffer.byteLength(payload)),
+          "cache-control": "no-store"
+        });
+        res.end(payload);
         return;
       }
 

@@ -214,6 +214,19 @@ export function createPinLedger(root, { store, t, actions }) {
               : null;
           })(),
           el("div", { class: "rl-list-text", text: summary }),
+          pin.repro
+            ? (() => {
+                const rs = pin.repro.summary || {};
+                const dur = ((pin.repro.durationMs || 0) / 1000).toFixed(1);
+                const issues = (rs.consoleErrors || 0) + (rs.failedRequests || 0);
+                return el("div", { class: `rl-repro-ledger-tag${issues > 0 ? " has-issues" : ""}` }, [
+                  svgIcon(pin.repro.clip ? "video" : "activity", 12),
+                  el("span", {
+                    text: `${dur}s · ${rs.interactions || 0} act${rs.consoleErrors ? ` · ${rs.consoleErrors} err` : ""}${rs.failedRequests ? ` · ${rs.failedRequests} net` : ""}`,
+                  }),
+                ]);
+              })()
+            : null,
           el("div", { class: "rl-list-foot" }, [
             el("span", {
               class: "rl-mono",

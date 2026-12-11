@@ -6,6 +6,13 @@ import { captureElementCrop, captureViewportWithSketch, pickPointAt, releasePinS
 import { createBaselineStore, pageKeyOf, findBaselineForPin } from "./core/baseline-diff.js";
 import { applyAuditFixLive } from "./core/color-a11y.js";
 import {
+  createReproRecorder,
+  serializeReproForTransport,
+  releaseReproMedia,
+  DEFAULT_REPRO_MS,
+  clampReproDuration,
+} from "./core/repro-recorder.js";
+import {
   createStore,
   isOverlaySuspended,
   hasPreloadedSettings,
@@ -98,6 +105,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   let pendingStyleBaselinePromise = null;
   let pendingStyleBaselineTarget = null;
   let baselineSavedInSession = false;
+  const reproRecorder = createReproRecorder();
+  let pendingReproContext = null;
 
   const toasts = createToastManager(root);
   const reticle = createReticle(root);
@@ -144,6 +153,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         pageX: p.pageX,
         pageY: p.pageY,
         screenshot: p.screenshot || p.attachment || null,
+        repro: p.repro ? serializeReproForTransport(p.repro) : null,
         createdAt: p.createdAt,
       })),
     };
@@ -228,6 +238,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       attachment: draft.attachment || null,
       thumb: draft.thumb || null,
       screenshot: draft.attachment || null,
+      repro: draft.repro || null,
       resolved: false,
       relX: draft.relX ?? 0.92,
       relY: draft.relY ?? 0.14,
@@ -281,12 +292,25 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     t,
     lang: () => t.getLang(),
     onSubmit: async (payload) => {
-      store.setState({ mode: "idle", groupSelection: [] });
+      store.setState({ mode: "idle", groupSelection: [], pendingRepro: null });
       reticle.renderGroupSelection([]);
       reticle.hide();
       await addPinFromDraft(payload);
     },
     onCancel: () => {
+      reticle.hide();
+    },
+    onRecordRepro: (ctx) => {
+      void actions.startReproRecording({ composerContext: ctx, anchorTarget: ctx?.target || null });
+    },
+    onCopyTrace: () => {
+      toasts.show(t("reproCopied", "Micro-repro timeline copied"));
+    },
+    onHighlightSelector: (sel) => {
+      const node = locate(sel);
+      if (node) reticle.showHover(node, { rulerOn: true });
+    },
+    onClearHighlight: () => {
       reticle.hide();
     },
   });
@@ -395,6 +419,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       reticle.hide();
     },
     exitMode() {
+      if (reproRecorder.isRecording()) {
+        void actions.cancelReproRecording();
+        return;
+      }
+      const prevPending = store.getState().pendingRepro;
+      if (prevPending) releaseReproMedia(prevPending);
       composer.close();
       styleInspector.close(true);
       pinInspector.close();
@@ -407,9 +437,157 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         activeDiffId: null,
         viewportMenuOpen: false,
         groupSelection: [],
+        pendingRepro: null,
       });
       reticle.renderGroupSelection([]);
       reticle.hide();
+    },
+    async startReproRecording(options = {}) {
+      if (reproRecorder.isRecording()) return false;
+      composer.close();
+      styleInspector.close(true);
+      pinInspector.close();
+      visualDiff.close();
+      reticle.hide();
+
+      const prevPending = store.getState().pendingRepro;
+      if (prevPending) releaseReproMedia(prevPending);
+
+      const durationMs = clampReproDuration(options.maxDurationMs ?? store.getState().reproDurationMs ?? DEFAULT_REPRO_MS);
+      pendingReproContext = {
+        pinId: options.pinId || null,
+        composerContext: options.composerContext || null,
+      };
+
+      store.setState({
+        mode: "idle",
+        rulerOn: false,
+        selectedPinId: null,
+        spotlightPinId: null,
+        activeDiffId: null,
+        viewportMenuOpen: false,
+        ledgerOpen: false,
+        pendingRepro: null,
+        reproRecording: true,
+        reproDurationMs: durationMs,
+        reproElapsedMs: 0,
+        reproCounts: { interactions: 0, errors: 0, failedNet: 0, hasTabClip: false },
+      });
+
+      await reproRecorder.start({
+        maxDurationMs: durationMs,
+        apiBase: cfg.apiBase || "",
+        captureTabClip: Boolean(options.captureTabClip),
+        anchorTarget: options.anchorTarget || null,
+        onTick: (live) => {
+          store.setState({
+            reproElapsedMs: live.elapsedMs,
+            reproDurationMs: live.maxDurationMs,
+            reproCounts: {
+              interactions: live.interactions,
+              errors: live.errors,
+              failedNet: live.failedNet,
+              hasTabClip: live.hasTabClip,
+            },
+          });
+        },
+        onStop: (repro, meta = {}) => {
+          const ctx = pendingReproContext;
+          pendingReproContext = null;
+          store.setState({
+            reproRecording: false,
+            reproElapsedMs: 0,
+          });
+          if (meta.cancelled || !repro) return;
+
+          const durSec = ((repro.durationMs || 0) / 1000).toFixed(1);
+          const s = repro.summary || {};
+          const summaryMsg = t("reproCapturedToast", "Captured {s}s repro · {act} actions, {err} err, {net} 4xx/5xx", {
+            s: durSec,
+            act: s.interactions || 0,
+            err: s.consoleErrors || 0,
+            net: s.failedRequests || 0,
+          });
+
+          if (ctx && ctx.pinId) {
+            const existing = store.getState().pins.find((p) => p.id === ctx.pinId);
+            if (existing) {
+              if (existing.repro) releaseReproMedia(existing.repro);
+              store.upsertPin({ id: ctx.pinId, repro });
+              void persistAnnotations();
+              toasts.show(summaryMsg);
+              actions.selectPin(ctx.pinId);
+              return;
+            }
+          }
+
+          if (ctx && ctx.composerContext && ctx.composerContext.target && ctx.composerContext.target.isConnected) {
+            toasts.show(summaryMsg);
+            composer.open({
+              target: ctx.composerContext.target,
+              groupElements: ctx.composerContext.groupElements || [],
+              clickPoint: ctx.composerContext.clickPoint,
+              draftComment: ctx.composerContext.draftComment || "",
+              repro,
+            });
+            return;
+          }
+
+          const inferredTarget =
+            meta.targetElement && meta.targetElement.isConnected
+              ? meta.targetElement
+              : repro.summary?.primaryTarget?.selector
+                ? locate(repro.summary.primaryTarget.selector)
+                : null;
+
+          if (inferredTarget && inferredTarget.isConnected) {
+            toasts.show(summaryMsg);
+            reticle.pulseElement(inferredTarget);
+            composer.open({ target: inferredTarget, repro });
+          } else {
+            store.setState({ mode: "repro-pick", pendingRepro: repro });
+            toasts.show(t("reproPickTargetToast", "{summary} — click any element to attach", { summary: summaryMsg }));
+          }
+        },
+      });
+      return true;
+    },
+    async stopReproRecording() {
+      if (!reproRecorder.isRecording()) return null;
+      return await reproRecorder.stop();
+    },
+    async cancelReproRecording() {
+      pendingReproContext = null;
+      if (reproRecorder.isRecording()) {
+        await reproRecorder.cancel();
+      }
+      store.setState({
+        reproRecording: false,
+        reproElapsedMs: 0,
+      });
+      toasts.show(t("reproCancelledToast", "Micro-repro cancelled"));
+    },
+    setReproDuration(ms) {
+      const next = reproRecorder.setDuration(ms);
+      store.setState({ reproDurationMs: next });
+      return next;
+    },
+    async enableReproTabClip() {
+      if (!reproRecorder.isRecording()) return false;
+      const ok = await reproRecorder.enableTabClip();
+      if (ok) {
+        toasts.show(t("reproClipStartedToast", "Tab video clip recording active"));
+      } else {
+        toasts.show(t("reproClipFallbackToast", "Tab video skipped · capturing interaction trace & keyframes"));
+      }
+      return ok;
+    },
+    removePinRepro(id) {
+      const existing = store.getState().pins.find((p) => p.id === id);
+      if (!existing || !existing.repro) return;
+      releaseReproMedia(existing.repro);
+      store.upsertPin({ id, repro: null });
+      void persistAnnotations();
     },
     toggleRuler() {
       const next = !store.getState().rulerOn;
@@ -732,11 +910,16 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     return (
       !dock.isDragging() &&
       !isOverlaySuspended(state) &&
+      !state.reproRecording &&
       !composer.isOpen() &&
       !styleInspector.isOpen() &&
       !visualDiff.isOpen() &&
       state.mode !== "draw" &&
-      (state.mode === "comment" || state.mode === "adjust" || state.mode === "group" || state.rulerOn)
+      (state.mode === "comment" ||
+        state.mode === "repro-pick" ||
+        state.mode === "adjust" ||
+        state.mode === "group" ||
+        state.rulerOn)
     );
   }
 
@@ -774,7 +957,16 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       store.setState({ viewportMenuOpen: false });
     }
 
-    if (state.mode === "comment") {
+    if (state.mode === "repro-pick") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const target = pickPointAt(ev.clientX, ev.clientY);
+      if (!target) return;
+      const repro = state.pendingRepro;
+      store.setState({ mode: "idle", pendingRepro: null });
+      lockedRefEl = target;
+      composer.open({ target, clickPoint: { x: ev.clientX, y: ev.clientY }, repro });
+    } else if (state.mode === "comment") {
       ev.preventDefault();
       ev.stopPropagation();
       const target = pickPointAt(ev.clientX, ev.clientY);
@@ -814,6 +1006,11 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     }
 
     if (ev.key === "Escape") {
+      if (state.reproRecording) {
+        ev.preventDefault();
+        void actions.cancelReproRecording();
+        return;
+      }
       if (tour.isOpen()) {
         tour.close();
         return;
@@ -840,7 +1037,14 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
     const hk = state.settings.hotkeys;
-    if (hotkeyMatches(ev, hk.comment)) {
+    if (hotkeyMatches(ev, hk.repro || "b")) {
+      ev.preventDefault();
+      if (state.reproRecording) {
+        void actions.stopReproRecording();
+      } else {
+        void actions.startReproRecording();
+      }
+    } else if (hotkeyMatches(ev, hk.comment)) {
       ev.preventDefault();
       actions.toggleMode("comment");
     } else if (hotkeyMatches(ev, hk.adjust)) {
@@ -1036,6 +1240,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     actions,
     tour,
     visualDiff,
+    reproRecorder,
     applySettings: applyExternalSettings,
     syncSettings: () => syncStateFromBridge(),
     openTour: (chapterIdx = 0) => {
@@ -1043,6 +1248,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       tour.open(chapterIdx);
     },
     destroy() {
+      reproRecorder.destroy();
       stopDeliveredPoll();
       revealRoot();
       window.removeEventListener("mousemove", onMouseMove);
@@ -1054,6 +1260,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       window.removeEventListener("focus", onWindowFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       releasePinShots(store.getState().pins);
+      releaseReproMedia(store.getState().pins);
+      releaseReproMedia(store.getState().pendingRepro);
       applyViewportWidth(null);
       dock.destroy();
       pinsLayer.destroy();

@@ -1,6 +1,7 @@
 import { el, clear, svgIcon } from "./dom-builder.js";
 import { formatHotkey } from "../core/hotkeys.js";
 import { createMagneticDockController } from "./magnetic-dock.js";
+import { REPRO_DURATION_PRESETS, supportsTabVideoCapture } from "../core/repro-recorder.js";
 
 export function createDock(root, { store, t, actions }) {
   const wrap = el("div", { class: "rl-dock-wrap" });
@@ -26,6 +27,9 @@ export function createDock(root, { store, t, actions }) {
 
   let vpMenu = null;
   let vpAnchorBtn = null;
+  let hudRefs = null;
+  let dockRecTimerEl = null;
+  let lastDockRenderKey = "";
 
   function closeVpMenu() {
     if (vpMenu) {
@@ -56,15 +60,152 @@ export function createDock(root, { store, t, actions }) {
     }
   });
 
+  function updateReproHudInPlace(state) {
+    if (!hudRefs) return;
+    const durMs = Math.max(3000, Number(state.reproDurationMs) || 5000);
+    const elapsedMs = Math.max(0, Math.min(durMs, Number(state.reproElapsedMs) || 0));
+    const pct = Math.min(100, Math.round((elapsedMs / durMs) * 100));
+    const counts = state.reproCounts || { interactions: 0, errors: 0, failedNet: 0, hasTabClip: false };
+
+    hudRefs.timerEl.textContent = `${(elapsedMs / 1000).toFixed(1)}s / ${Math.round(durMs / 1000)}s`;
+    hudRefs.progressFill.style.width = `${pct}%`;
+
+    for (const item of hudRefs.presetBtns) {
+      item.btn.classList.toggle("is-active", durMs === item.ms);
+    }
+
+    hudRefs.actCountEl.textContent = t("reproLiveAct", "{n} act", { n: counts.interactions || 0 });
+    if (counts.errors > 0) {
+      hudRefs.errCountEl.textContent = `· ${counts.errors} err`;
+      hudRefs.errCountEl.style.display = "";
+    } else {
+      hudRefs.errCountEl.style.display = "none";
+    }
+    if (counts.failedNet > 0) {
+      hudRefs.netCountEl.textContent = `· ${counts.failedNet} net`;
+      hudRefs.netCountEl.style.display = "";
+    } else {
+      hudRefs.netCountEl.style.display = "none";
+    }
+
+    if (hudRefs.clipBtn && hudRefs.clipLabelEl) {
+      hudRefs.clipBtn.classList.toggle("is-clip-on", Boolean(counts.hasTabClip));
+      hudRefs.clipLabelEl.textContent = counts.hasTabClip
+        ? t("reproClipOn", "Clip ON")
+        : t("reproAddClip", "+ Clip");
+    }
+    if (dockRecTimerEl) {
+      dockRecTimerEl.textContent = `${(elapsedMs / 1000).toFixed(1)}s`;
+    }
+  }
+
   function renderRibbon(state) {
+    const {
+      mode,
+      rulerOn,
+      groupSelection,
+      viewportWidth,
+      reproRecording,
+    } = state;
+
+    if (reproRecording) {
+      if (hudRefs && hudRefs.rootEl.isConnected) {
+        updateReproHudInPlace(state);
+        return;
+      }
+      clear(ribbonSlot);
+      const presetBtns = REPRO_DURATION_PRESETS.map((ms) => {
+        const btn = el("button", {
+          class: "rl-repro-preset",
+          type: "button",
+          text: `${Math.round(ms / 1000)}s`,
+          onClick: () => actions.setReproDuration(ms),
+        });
+        return { ms, btn };
+      });
+      const presetWrap = el(
+        "div",
+        { class: "rl-repro-presets", role: "group", "aria-label": t("reproDurationAria", "Clip duration") },
+        presetBtns.map((p) => p.btn)
+      );
+
+      const timerEl = el("span", { class: "rl-repro-timer rl-mono" });
+      const actCountEl = el("span");
+      const errCountEl = el("span", { class: "is-danger", style: { display: "none" } });
+      const netCountEl = el("span", { class: "is-danger", style: { display: "none" } });
+      const progressFill = el("div", { class: "rl-repro-progress-fill" });
+
+      const canTabClip = supportsTabVideoCapture();
+      const clipLabelEl = canTabClip ? el("span") : null;
+      const clipBtn = canTabClip
+        ? el(
+            "button",
+            {
+              class: "rl-ribbon-action",
+              type: "button",
+              title: t("reproTabClipTitle", "Optionally record browser tab video clip"),
+              onClick: () => actions.enableReproTabClip(),
+            },
+            [svgIcon("video", 12), clipLabelEl]
+          )
+        : null;
+
+      const hud = el("div", { class: "rl-ribbon rl-repro-hud", role: "status", "aria-live": "polite" }, [
+        el("div", { class: "rl-repro-hud-row" }, [
+          el("span", { class: "rl-rec-indicator" }, [
+            el("span", { class: "rl-rec-dot" }),
+            el("span", { text: "REC" }),
+          ]),
+          timerEl,
+          presetWrap,
+          el("span", { class: "rl-repro-live-counts rl-mono" }, [actCountEl, errCountEl, netCountEl]),
+          clipBtn,
+          el(
+            "button",
+            {
+              class: "rl-ribbon-action is-primary",
+              type: "button",
+              onClick: () => actions.stopReproRecording(),
+            },
+            [svgIcon("stop", 11), el("span", { text: t("reproStopAttach", "Stop & Attach") })]
+          ),
+          el("button", {
+            class: "rl-ribbon-action",
+            type: "button",
+            title: t("cancel", "Cancel"),
+            text: "Esc",
+            onClick: () => actions.cancelReproRecording(),
+          }),
+        ]),
+        el("div", { class: "rl-repro-progress-track" }, [progressFill]),
+      ]);
+      hudRefs = {
+        rootEl: hud,
+        timerEl,
+        presetBtns,
+        actCountEl,
+        errCountEl,
+        netCountEl,
+        clipBtn,
+        clipLabelEl,
+        progressFill,
+      };
+      ribbonSlot.appendChild(hud);
+      updateReproHudInPlace(state);
+      return;
+    }
+
+    hudRefs = null;
     clear(ribbonSlot);
-    const { mode, rulerOn, groupSelection, viewportWidth } = state;
 
     let tag = "";
     let hint = "";
     let extraBtn = null;
 
-    if (mode === "comment") {
+    if (mode === "repro-pick") {
+      tag = t("modeReproPick", "Attach Repro");
+      hint = t("hintReproPick", "Click any element to attach the captured micro-repro · Esc cancels");
+    } else if (mode === "comment") {
       tag = t("modeComment", "Comment");
       hint = t("hintComment", "Click any element to drop a pin · Hold Alt to measure");
     } else if (mode === "adjust") {
@@ -191,6 +332,9 @@ export function createDock(root, { store, t, actions }) {
     dockEl.setAttribute("aria-label", t("toolbarAria", "Redline Atelier Toolbar"));
 
     if (minimized) {
+      hudRefs = null;
+      dockRecTimerEl = null;
+      lastDockRenderKey = "";
       wrap.style.display = "none";
       closeVpMenu();
       clear(puck);
@@ -209,6 +353,31 @@ export function createDock(root, { store, t, actions }) {
     wrap.dataset.dock = settings.dock;
 
     renderRibbon(state);
+
+    const dockKey = JSON.stringify([
+      settings.dock,
+      settings.theme,
+      settings.language,
+      settings.hotkeys,
+      mode,
+      rulerOn,
+      pinsHidden,
+      openCount,
+      baselineCount,
+      activeDiffId,
+      ledgerOpen,
+      viewportWidth,
+      state.viewportMenuOpen,
+      state.reproRecording,
+    ]);
+    if (dockKey === lastDockRenderKey && dockEl.childElementCount > 0) {
+      if (state.reproRecording && dockRecTimerEl) {
+        dockRecTimerEl.textContent = `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`;
+      }
+      return;
+    }
+    lastDockRenderKey = dockKey;
+    dockRecTimerEl = null;
     clear(dockEl);
 
     const grip = el(
@@ -240,6 +409,16 @@ export function createDock(root, { store, t, actions }) {
     );
 
     const hk = settings.hotkeys;
+    const recBtnText = el("span", {
+      class: "rl-btn-text",
+      text: state.reproRecording
+        ? `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`
+        : t("reproTool", "Repro"),
+    });
+    if (state.reproRecording) {
+      dockRecTimerEl = recBtnText;
+    }
+
     const primaryTrack = el(
       "div",
       { class: "rl-seg-track", role: "group", "aria-label": t("primaryToolsAria", "Primary Tools") },
@@ -268,6 +447,36 @@ export function createDock(root, { store, t, actions }) {
           title: `${t("modeDraw", "Draw Studio")} (${formatHotkey(hk.draw)})`,
           onClick: () => actions.toggleMode("draw"),
         }),
+        el(
+          "button",
+          {
+            class: `rl-tool-btn rl-rec-btn${state.reproRecording ? " is-recording" : mode === "repro-pick" ? " is-active" : ""}`,
+            type: "button",
+            title: state.reproRecording
+              ? `${t("reproStopAttach", "Stop & Attach")} (${formatHotkey(hk.repro || "b")})`
+              : `${t("toolReproTitle", "Record Bug Micro-Repro (3–8s + Trace)")} (${formatHotkey(hk.repro || "b")})`,
+            "aria-label": state.reproRecording
+              ? t("reproStopAttach", "Stop & Attach")
+              : t("toolReproTitle", "Record Bug Micro-Repro (3–8s + Trace)"),
+            "aria-pressed": String(Boolean(state.reproRecording || mode === "repro-pick")),
+            onClick: () => {
+              if (state.reproRecording) {
+                actions.stopReproRecording();
+              } else {
+                actions.startReproRecording();
+              }
+            },
+          },
+          [
+            state.reproRecording
+              ? el("span", { class: "rl-rec-dot" })
+              : svgIcon("record", 15),
+            recBtnText,
+            !state.reproRecording
+              ? el("span", { class: "rl-kbd", text: formatHotkey(hk.repro || "b") })
+              : null,
+          ]
+        ),
       ]
     );
 

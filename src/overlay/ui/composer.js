@@ -4,6 +4,8 @@ import { inspectElementSource, frameworkDisplayName, formatSourceSummary } from 
 import { placePopover, boxModelOf, roundPx } from "../core/geometry.js";
 import { decodePastedImage } from "../core/capture.js";
 import { dictateLocale } from "../core/i18n.js";
+import { releaseReproMedia } from "../core/repro-recorder.js";
+import { buildReproCard } from "./repro-card.js";
 
 const MAX_CHARS = 300;
 
@@ -14,7 +16,7 @@ const QUICK_TEMPLATE_DEFS = [
   { id: "responsive", labelKey: "tmplMobileLabel", fallbackLabel: "Mobile wrap", textKey: "tmplMobileText", fallbackText: "Check mobile wrapping and prevent horizontal overflow." },
 ];
 
-export function createComposer(root, { t, lang, onSubmit, onCancel }) {
+export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepro, onCopyTrace, onHighlightSelector, onClearHighlight }) {
   let card = null;
   let cleanupDrag = null;
   let recognition = null;
@@ -44,7 +46,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
     dictating = false;
   }
 
-  function open({ target, groupElements = [], clickPoint }) {
+  function open({ target, groupElements = [], clickPoint, repro = null, draftComment = "" }) {
     close();
     const isGroup = groupElements.length >= 2;
     const anchorEl = isGroup ? groupElements[0] : target;
@@ -64,6 +66,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
     let selectedPseudo = "";
     let includeSpacing = false;
     let attachment = null;
+    let attachedRepro = repro || null;
 
     card = el("section", { class: "rl-card", role: "dialog", "aria-label": t("composerTitle", "New Redline Note") });
 
@@ -146,6 +149,35 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
       },
     });
     scopeRow.appendChild(spacingBtn);
+
+    if (typeof onRecordRepro === "function") {
+      const reproBtn = el(
+        "button",
+        {
+          class: `rl-btn is-sm${attachedRepro ? " is-primary" : ""}`,
+          type: "button",
+          title: t("toolReproTitle", "Record Bug Micro-Repro (3–8s + Trace)"),
+          onClick: () => {
+            const currentDraft = textarea.value;
+            close();
+            onRecordRepro({
+              target: anchorEl,
+              groupElements: isGroup ? [...groupElements] : [],
+              clickPoint,
+              draftComment: currentDraft,
+            });
+          },
+        },
+        [
+          svgIcon("record", 12),
+          el("span", {
+            text: attachedRepro ? t("reproRerecord", "Record again") : t("reproAttachBtn", "Record Repro"),
+          }),
+        ]
+      );
+      scopeRow.appendChild(reproBtn);
+    }
+
     body.appendChild(scopeRow);
 
     // Quick intent templates
@@ -184,6 +216,43 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
 
     const attachSlot = el("div");
     body.appendChild(attachSlot);
+
+    const reproSlot = el("div");
+    body.appendChild(reproSlot);
+
+    function renderRepro() {
+      clear(reproSlot);
+      if (!attachedRepro) return;
+      const reproCard = buildReproCard(attachedRepro, {
+        t,
+        compact: true,
+        onCopy: () => {
+          if (typeof onCopyTrace === "function") onCopyTrace();
+        },
+        onRemove: () => {
+          releaseReproMedia(attachedRepro);
+          attachedRepro = null;
+          renderRepro();
+        },
+        onRerecord:
+          typeof onRecordRepro === "function"
+            ? () => {
+                const currentDraft = textarea.value;
+                releaseReproMedia(attachedRepro);
+                close();
+                onRecordRepro({
+                  target: anchorEl,
+                  groupElements: isGroup ? [...groupElements] : [],
+                  clickPoint,
+                  draftComment: currentDraft,
+                });
+              }
+            : null,
+        onHighlightSelector,
+        onClearHighlight,
+      });
+      if (reproCard) reproSlot.appendChild(reproCard);
+    }
 
     function renderAttachment() {
       clear(attachSlot);
@@ -284,10 +353,20 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
       : null;
 
     function submit() {
-      const comment = textarea.value.trim();
-      if (!comment && !attachment) {
+      let comment = textarea.value.trim();
+      if (!comment && !attachment && !attachedRepro) {
         textarea.focus();
         return;
+      }
+      if (!comment && attachedRepro) {
+        const s = attachedRepro.summary || {};
+        const dur = ((attachedRepro.durationMs || 0) / 1000).toFixed(1);
+        comment = t("reproAutoComment", "Bug micro-repro ({s}s · {act} actions, {err} errors, {net} 4xx/5xx)", {
+          s: dur,
+          act: s.interactions || 0,
+          err: s.consoleErrors || 0,
+          net: s.failedRequests || 0,
+        });
       }
       const rect = anchorEl.getBoundingClientRect();
       const relX =
@@ -313,6 +392,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
         comment: includeSpacing ? `${comment}\n[Box: ${spacingText}]` : comment,
         attachment: attachment ? attachment.dataUrl : null,
         thumb: attachment ? attachment.thumbUrl : null,
+        repro: attachedRepro || null,
         relX,
         relY,
         pageX: Math.round((clickPoint?.x ?? rect.right) + (window.scrollX || 0)),
@@ -351,13 +431,23 @@ export function createComposer(root, { t, lang, onSubmit, onCancel }) {
     card.appendChild(foot);
     root.appendChild(card);
 
+    if (draftComment) {
+      textarea.value = draftComment;
+      updateCharMeter();
+    }
+    renderRepro();
+
+    const cardW = attachedRepro ? 396 : 356;
+    const cardMaxH = Math.min(attachedRepro ? 536 : 380, Math.max(300, window.innerHeight - 118));
     const pos = placePopover(
       anchorEl.getBoundingClientRect(),
-      { width: 356, height: 330 },
-      { width: window.innerWidth, height: Math.max(360, window.innerHeight - 104) }
+      { width: cardW, height: cardMaxH },
+      { width: window.innerWidth, height: Math.max(320, window.innerHeight - 98) }
     );
+    if (attachedRepro) card.classList.add("is-wide");
+    card.style.maxHeight = `${Math.round(cardMaxH)}px`;
     card.style.left = `${Math.round(pos.left)}px`;
-    card.style.top = `${Math.round(pos.top)}px`;
+    card.style.top = `${Math.round(Math.max(12, Math.min(pos.top, window.innerHeight - 96 - cardMaxH)))}px`;
 
     cleanupDrag = makeDraggable(card, head);
     setTimeout(() => textarea.focus(), 20);

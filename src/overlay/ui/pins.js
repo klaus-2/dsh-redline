@@ -61,6 +61,16 @@ export function createPinsLayer(root, { store, t, actions }) {
 
     previewCard.appendChild(el("div", { class: "rl-pin-preview-title", text: title }));
     previewCard.appendChild(el("div", { class: "rl-pin-preview-body", text: body }));
+    if (pin.repro) {
+      const rs = pin.repro.summary || {};
+      const dur = ((pin.repro.durationMs || 0) / 1000).toFixed(1);
+      previewCard.appendChild(
+        el("div", {
+          class: "rl-pin-preview-repro",
+          text: `REC ${dur}s · ${rs.interactions || 0} act${rs.consoleErrors ? ` · ${rs.consoleErrors} err` : ""}${rs.failedRequests ? ` · ${rs.failedRequests} 4xx/5xx` : ""}`,
+        })
+      );
+    }
     previewCard.style.display = "block";
 
     const pw = 230;
@@ -161,6 +171,7 @@ export function createPinsLayer(root, { store, t, actions }) {
       if (pin.kind === "style") cls.push("is-style");
       if (pin.kind === "group") cls.push("is-group");
       if (pin.resolved) cls.push("is-resolved");
+      if (pin.repro) cls.push("has-repro");
       if (state.selectedPinId === pin.id) cls.push("is-selected");
 
       const btn = el("button", {
