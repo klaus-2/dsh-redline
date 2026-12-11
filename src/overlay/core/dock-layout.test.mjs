@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   resolveDockLayout,
   estimateTextUnits,
+  nextCompactTier,
+  resolveEffectiveViewportWidth,
   getOverflowActivity,
   computeAnchoredPopoverPosition,
 } from "./dock-layout.js";
@@ -37,6 +39,14 @@ test("dock-layout: selects full desktop, compact-desktop, tablet, and mobile tie
   assert.equal(tabletPt.showGrip, false);
   assert.equal(tabletPt.useOverflowMenu, false);
 
+  // Narrow split-pane width (590px) steps down to mobile so 564px tablet dock never clips
+  const narrowPane = resolveDockLayout({
+    viewportWidth: 590,
+    primaryLabels: ["Comentar", "Ajustar", "Desenhar", "Repro"],
+  });
+  assert.equal(narrowPane.tier, "mobile");
+  assert.equal(narrowPane.useOverflowMenu, true);
+
   // Phone portrait width (390px)
   const mobile = resolveDockLayout({
     viewportWidth: 390,
@@ -54,19 +64,57 @@ test("dock-layout: selects full desktop, compact-desktop, tablet, and mobile tie
 });
 
 test("dock-layout: locale-aware width budgets step down earlier for verbose locales and extra badges", () => {
-  const enAt980 = resolveDockLayout({
-    viewportWidth: 980,
+  const enAt1020 = resolveDockLayout({
+    viewportWidth: 1020,
     primaryLabels: ["Comment", "Style", "Draw", "Repro"],
   });
-  const deWithBadgesAt980 = resolveDockLayout({
-    viewportWidth: 980,
-    primaryLabels: ["Kommentieren", "Anpassen", "Zeichnen", "Repro"],
+  const ptWithBadgesAt1020 = resolveDockLayout({
+    viewportWidth: 1020,
+    primaryLabels: ["Comentar", "Ajustar", "Desenhar", "Repro"],
     hasDiff: true,
     vpTag: "200%",
   });
-  assert.equal(enAt980.tier, "full");
-  assert.notEqual(deWithBadgesAt980.tier, "full");
+  assert.equal(enAt1020.tier, "full");
+  assert.notEqual(ptWithBadgesAt1020.tier, "full");
   assert.ok(estimateTextUnits("评论") > estimateTextUnits("ab"));
+});
+
+test("dock-layout: supports conservative viewport width resolution and forced tier step-down", () => {
+  assert.equal(nextCompactTier("full"), "compact-desktop");
+  assert.equal(nextCompactTier("compact-desktop"), "tablet");
+  assert.equal(nextCompactTier("tablet"), "mobile");
+  assert.equal(nextCompactTier("mobile"), null);
+
+  // Picks smallest valid positive width across window, documentElement, visualViewport, and overlay root
+  assert.equal(
+    resolveEffectiveViewportWidth({
+      innerWidth: 980,
+      clientWidth: 723,
+      visualViewportWidth: 980,
+      rootWidth: 723,
+    }),
+    723
+  );
+  // Ignores 0 / NaN / detached (<200) measurements
+  assert.equal(
+    resolveEffectiveViewportWidth({
+      innerWidth: 820,
+      clientWidth: 0,
+      visualViewportWidth: Number.NaN,
+      rootWidth: 0,
+    }),
+    820
+  );
+
+  // Forced step-down overrides budget tier cleanly
+  const stepped = resolveDockLayout({
+    viewportWidth: 1200,
+    primaryLabels: ["Comentar", "Ajustar", "Desenhar", "Repro"],
+    forcedTier: "compact-desktop",
+  });
+  assert.equal(stepped.tier, "compact-desktop");
+  assert.equal(stepped.showKbd, false);
+  assert.equal(stepped.showPrimaryLabels, true);
 });
 
 test("dock-layout: overflow activity tracks active tools and pending visual diffs", () => {

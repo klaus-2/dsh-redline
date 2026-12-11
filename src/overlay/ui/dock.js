@@ -4,6 +4,8 @@ import { createMagneticDockController } from "./magnetic-dock.js";
 import { createFrameScheduler } from "../core/raf.js";
 import {
   resolveDockLayout,
+  nextCompactTier,
+  resolveEffectiveViewportWidth,
   getOverflowActivity,
   computeAnchoredPopoverPosition,
 } from "../core/dock-layout.js";
@@ -43,11 +45,20 @@ export function createDock(root, { store, t, actions }) {
   let hudRefs = null;
   let dockRecTimerEl = null;
   let lastDockRenderKey = "";
+  let lastResolvedTier = "";
+  let lastLayoutVw = 0;
+  let destroyed = false;
 
   function getViewportWidth() {
-    const vv = typeof window !== "undefined" ? window.visualViewport : null;
-    const w = vv && Number.isFinite(vv.width) && vv.width > 0 ? vv.width : window.innerWidth;
-    return Math.max(280, Math.round(w || 1280));
+    if (typeof window === "undefined") return 1280;
+    const vv = window.visualViewport;
+    const rootRect = typeof root?.getBoundingClientRect === "function" ? root.getBoundingClientRect() : null;
+    return resolveEffectiveViewportWidth({
+      innerWidth: window.innerWidth,
+      clientWidth: document.documentElement?.clientWidth,
+      visualViewportWidth: vv?.width,
+      rootWidth: rootRect?.width,
+    });
   }
 
   function closeVpMenu() {
@@ -678,111 +689,25 @@ export function createDock(root, { store, t, actions }) {
     return t("themeDark", "Dark");
   }
 
-  function render() {
-    if (magnetic.isDragging()) return;
-    const state = store.getState();
-    const { settings, mode, rulerOn, pinsHidden, minimized, pins, baselines, activeDiffId, ledgerOpen, viewportWidth } = state;
-    const openCount = pins.filter((p) => !p.resolved && p.kind !== "draw").length;
-    const baselineCount = Array.isArray(baselines) ? baselines.length : 0;
-
-    dockEl.setAttribute("aria-label", t("toolbarAria", "Redline Atelier Toolbar"));
-
-    if (minimized) {
-      hudRefs = null;
-      dockRecTimerEl = null;
-      lastDockRenderKey = "";
-      wrap.style.display = "none";
-      closeMenus();
-      clear(puck);
-      puck.style.display = "flex";
-      puck.setAttribute("title", t("toolbarHiddenTitle", "Show toolbar"));
-      puck.appendChild(el("span", { class: "rl-brand-mark" }, [svgIcon("brand", 13)]));
-      puck.appendChild(el("span", { text: "Redline" }));
-      if (openCount > 0) {
-        puck.appendChild(el("span", { class: "rl-count", text: String(openCount) }));
-      }
-      return;
-    }
-
-    puck.style.display = "none";
-    wrap.style.display = "flex";
-    wrap.dataset.dock = settings.dock;
-
-    const envActive = isEnvSimActive(state.envSim);
-    const vpShortTag = state.envSim?.zoom > 1
-      ? `${Math.round(state.envSim.zoom * 100)}%`
-      : state.envSim?.textSpacing
-        ? "1.4.12"
-        : state.envSim?.colorScheme && state.envSim.colorScheme !== "auto"
-          ? state.envSim.colorScheme === "dark" ? t("simSchemeDark", "Dark") : t("simSchemeLight", "Light")
-          : viewportWidth
-            ? `${viewportWidth}`
-            : "";
-
-    const primaryLabels = [
-      t("commentTool", "Comment"),
-      t("adjustTool", "Style"),
-      t("drawTool", "Draw"),
-      t("reproTool", "Repro"),
-    ];
-    const layout = resolveDockLayout({
-      viewportWidth: getViewportWidth(),
-      primaryLabels,
-      hasDiff: baselineCount > 0,
-      vpTag: vpShortTag,
-      isRecording: Boolean(state.reproRecording),
-    });
-
+  function applyDockLayoutAttrs(layout) {
     wrap.dataset.tier = layout.tier;
     wrap.dataset.centerMobile = layout.centerHorizontalDock ? "1" : "0";
     wrap.dataset.compactMobile = layout.compactMobile ? "1" : "0";
     dockEl.dataset.tier = layout.tier;
+  }
 
-    // Auto-close overflow tray if viewport expanded past mobile tier
-    if (!layout.useOverflowMenu && state.moreMenuOpen) {
-      closeMoreMenu();
-      store.setState({ moreMenuOpen: false });
-      return;
-    }
+  function measureDockOverflow(maxAllowed) {
+    const rectW = typeof dockEl.getBoundingClientRect === "function" ? dockEl.getBoundingClientRect().width : 0;
+    const scrollW = dockEl.scrollWidth || 0;
+    const offsetW = dockEl.offsetWidth || 0;
+    const clientW = dockEl.clientWidth || 0;
+    const effectiveW = Math.ceil(Math.max(rectW, scrollW, offsetW));
+    return effectiveW > maxAllowed || (clientW > 0 && scrollW > clientW + 1);
+  }
 
-    renderRibbon(state);
+  function populateDockContents(state, layout, { openCount, baselineCount, envActive, vpShortTag }) {
+    const { settings, mode, rulerOn, pinsHidden, activeDiffId, ledgerOpen, viewportWidth } = state;
 
-    const dockKey = JSON.stringify([
-      layout.tier,
-      layout.compactMobile,
-      layout.centerHorizontalDock,
-      settings.dock,
-      settings.theme,
-      settings.language,
-      settings.hotkeys,
-      mode,
-      rulerOn,
-      pinsHidden,
-      openCount,
-      baselineCount,
-      activeDiffId,
-      ledgerOpen,
-      viewportWidth,
-      state.viewportMenuOpen,
-      state.moreMenuOpen,
-      state.reproRecording,
-      state.referenceOpen,
-      state.referenceActive,
-      state.referenceLocked,
-      state.envSim,
-      state.envSchemeRules,
-      state.envReflow?.clippedCount || 0,
-      state.envReflow?.horizontalOverflowPx || 0,
-    ]);
-    if (dockKey === lastDockRenderKey && dockEl.childElementCount > 0) {
-      if (state.reproRecording && dockRecTimerEl) {
-        dockRecTimerEl.textContent = `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`;
-      }
-      if (state.viewportMenuOpen) renderVpMenu(state);
-      if (state.moreMenuOpen) renderMoreMenu(state, layout);
-      return;
-    }
-    lastDockRenderKey = dockKey;
     dockRecTimerEl = null;
     moreAnchorBtn = null;
     clear(dockEl);
@@ -1045,7 +970,162 @@ export function createDock(root, { store, t, actions }) {
       dockEl.appendChild(moreAnchorBtn);
       dockEl.appendChild(minBtn);
     }
+  }
 
+  function render() {
+    if (destroyed || magnetic.isDragging()) return;
+    const state = store.getState();
+    const { settings, mode, rulerOn, pinsHidden, minimized, pins, baselines, activeDiffId, ledgerOpen, viewportWidth } = state;
+    const openCount = pins.filter((p) => !p.resolved && p.kind !== "draw").length;
+    const baselineCount = Array.isArray(baselines) ? baselines.length : 0;
+
+    dockEl.setAttribute("aria-label", t("toolbarAria", "Redline Atelier Toolbar"));
+
+    if (minimized) {
+      hudRefs = null;
+      dockRecTimerEl = null;
+      lastDockRenderKey = "";
+      lastResolvedTier = "";
+      lastLayoutVw = 0;
+      wrap.style.display = "none";
+      closeMenus();
+      clear(puck);
+      puck.style.display = "flex";
+      puck.setAttribute("title", t("toolbarHiddenTitle", "Show toolbar"));
+      puck.appendChild(el("span", { class: "rl-brand-mark" }, [svgIcon("brand", 13)]));
+      puck.appendChild(el("span", { text: "Redline" }));
+      if (openCount > 0) {
+        puck.appendChild(el("span", { class: "rl-count", text: String(openCount) }));
+      }
+      return;
+    }
+
+    puck.style.display = "none";
+    wrap.style.display = "flex";
+    wrap.dataset.dock = settings.dock;
+
+    const envActive = isEnvSimActive(state.envSim);
+    const vpShortTag = state.envSim?.zoom > 1
+      ? `${Math.round(state.envSim.zoom * 100)}%`
+      : state.envSim?.textSpacing
+        ? "1.4.12"
+        : state.envSim?.colorScheme && state.envSim.colorScheme !== "auto"
+          ? state.envSim.colorScheme === "dark" ? t("simSchemeDark", "Dark") : t("simSchemeLight", "Light")
+          : viewportWidth
+            ? `${viewportWidth}`
+            : "";
+
+    const primaryLabels = [
+      t("commentTool", "Comment"),
+      t("adjustTool", "Style"),
+      t("drawTool", "Draw"),
+      t("reproTool", "Repro"),
+    ];
+    const vw = getViewportWidth();
+    const layoutArgs = {
+      viewportWidth: vw,
+      primaryLabels,
+      hasDiff: baselineCount > 0,
+      vpTag: vpShortTag,
+      isRecording: Boolean(state.reproRecording),
+    };
+    const nominalLayout = resolveDockLayout(layoutArgs);
+    const isCornerDocked =
+      !nominalLayout.centerHorizontalDock &&
+      (settings.dock.endsWith("-left") || settings.dock.endsWith("-right"));
+    const maxAllowed = Math.max(240, vw - (isCornerDocked ? 32 : 20));
+
+    const dockKey = JSON.stringify([
+      nominalLayout.tier,
+      nominalLayout.compactMobile,
+      nominalLayout.centerHorizontalDock,
+      settings.dock,
+      settings.theme,
+      settings.language,
+      settings.hotkeys,
+      mode,
+      rulerOn,
+      pinsHidden,
+      openCount,
+      baselineCount,
+      activeDiffId,
+      ledgerOpen,
+      viewportWidth,
+      state.viewportMenuOpen,
+      state.moreMenuOpen,
+      state.reproRecording,
+      state.referenceOpen,
+      state.referenceActive,
+      state.referenceLocked,
+      state.envSim,
+      state.envSchemeRules,
+      state.envReflow?.clippedCount || 0,
+      state.envReflow?.horizontalOverflowPx || 0,
+    ]);
+
+    const cacheStillValid =
+      dockKey === lastDockRenderKey &&
+      dockEl.childElementCount > 0 &&
+      !measureDockOverflow(maxAllowed) &&
+      (lastResolvedTier === nominalLayout.tier || vw <= lastLayoutVw);
+
+    if (cacheStillValid) {
+      renderRibbon(state);
+      if (state.reproRecording && dockRecTimerEl) {
+        dockRecTimerEl.textContent = `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`;
+      }
+      const activeLayout =
+        lastResolvedTier && lastResolvedTier !== nominalLayout.tier
+          ? resolveDockLayout({ ...layoutArgs, forcedTier: lastResolvedTier })
+          : nominalLayout;
+      if (!activeLayout.useOverflowMenu && state.moreMenuOpen) {
+        closeMoreMenu();
+        store.setState({ moreMenuOpen: false });
+        return;
+      }
+      if (state.viewportMenuOpen) renderVpMenu(state);
+      if (state.moreMenuOpen) renderMoreMenu(state, activeLayout);
+      return;
+    }
+
+    let layout = nominalLayout;
+    applyDockLayoutAttrs(layout);
+    populateDockContents(state, layout, { openCount, baselineCount, envActive, vpShortTag });
+
+    // Measured-DOM zero-clipping guard: if actual rendered width (e.g. fallback system font
+    // under strict site CSP or OS text scaling) still exceeds the visible pane, step down tiers.
+    for (let guard = 0; guard < 4; guard += 1) {
+      const corner =
+        !layout.centerHorizontalDock &&
+        (settings.dock.endsWith("-left") || settings.dock.endsWith("-right"));
+      const allowed = Math.max(240, vw - (corner ? 32 : 20));
+      if (!measureDockOverflow(allowed)) break;
+      const steppedTier = nextCompactTier(layout.tier);
+      if (steppedTier) {
+        layout = resolveDockLayout({ ...layoutArgs, forcedTier: steppedTier });
+        applyDockLayoutAttrs(layout);
+        populateDockContents(state, layout, { openCount, baselineCount, envActive, vpShortTag });
+      } else if (!layout.compactMobile) {
+        layout = { ...layout, compactMobile: true, centerHorizontalDock: true };
+        applyDockLayoutAttrs(layout);
+        break;
+      } else {
+        break;
+      }
+    }
+
+    lastDockRenderKey = dockKey;
+    lastResolvedTier = layout.tier;
+    lastLayoutVw = vw;
+
+    // Auto-close overflow tray if viewport expanded past mobile tier
+    if (!layout.useOverflowMenu && state.moreMenuOpen) {
+      closeMoreMenu();
+      store.setState({ moreMenuOpen: false });
+      return;
+    }
+
+    renderRibbon(state);
     renderVpMenu(state);
     renderMoreMenu(state, layout);
   }
@@ -1077,10 +1157,21 @@ export function createDock(root, { store, t, actions }) {
   const resizeScheduler = createFrameScheduler(() => {
     render();
   });
-  const onViewportResize = () => resizeScheduler.schedule();
+  const onViewportResize = () => {
+    if (!destroyed) resizeScheduler.schedule();
+  };
+  let resizeObserver = null;
   if (typeof window !== "undefined") {
     window.addEventListener("resize", onViewportResize, { passive: true });
     window.visualViewport?.addEventListener?.("resize", onViewportResize, { passive: true });
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(onViewportResize);
+      if (root instanceof Element) resizeObserver.observe(root);
+      if (document.documentElement) resizeObserver.observe(document.documentElement);
+    }
+    if (document.fonts?.ready && typeof document.fonts.ready.then === "function") {
+      document.fonts.ready.then(onViewportResize).catch(() => {});
+    }
   }
 
   const unsub = store.subscribe(render);
@@ -1092,7 +1183,12 @@ export function createDock(root, { store, t, actions }) {
     animateDockTo: (target) => magnetic.animateDockTo(target),
     isDragging: () => magnetic.isDragging(),
     destroy() {
+      destroyed = true;
       resizeScheduler.cancel();
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", onViewportResize);
         window.visualViewport?.removeEventListener?.("resize", onViewportResize);
