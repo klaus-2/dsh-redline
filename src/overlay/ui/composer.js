@@ -5,6 +5,7 @@ import { placePopover, boxModelOf, roundPx } from "../core/geometry.js";
 import { decodePastedImage } from "../core/capture.js";
 import { dictateLocale } from "../core/i18n.js";
 import { releaseReproMedia } from "../core/repro-recorder.js";
+import { formatReferenceDeltaSummary } from "../core/reference-overlay.js";
 import { buildReproCard } from "./repro-card.js";
 
 const MAX_CHARS = 300;
@@ -46,7 +47,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
     dictating = false;
   }
 
-  function open({ target, groupElements = [], clickPoint, repro = null, draftComment = "" }) {
+  function open({ target, groupElements = [], clickPoint, repro = null, reference = null, draftComment = "" }) {
     close();
     const isGroup = groupElements.length >= 2;
     const anchorEl = isGroup ? groupElements[0] : target;
@@ -67,6 +68,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
     let includeSpacing = false;
     let attachment = null;
     let attachedRepro = repro || null;
+    let attachedReference = reference || null;
 
     card = el("section", { class: "rl-card", role: "dialog", "aria-label": t("composerTitle", "New Redline Note") });
 
@@ -217,8 +219,44 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
     const attachSlot = el("div");
     body.appendChild(attachSlot);
 
+    const refSlot = el("div");
+    body.appendChild(refSlot);
+
     const reproSlot = el("div");
     body.appendChild(reproSlot);
+
+    function renderReferenceStrip() {
+      clear(refSlot);
+      if (!attachedReference) return;
+      refSlot.appendChild(
+        el("div", { class: "rl-ref-pin-strip" }, [
+          el("div", { class: "rl-ref-pin-strip-head" }, [
+            el("span", { class: "rl-ref-pin-strip-title" }, [
+              svgIcon("layers", 12),
+              el("span", { text: t("refContextLabel", "Figma / Reference Alignment") }),
+            ]),
+            el(
+              "button",
+              {
+                class: "rl-icon-btn",
+                type: "button",
+                title: t("refDetachContext", "Detach reference context"),
+                "aria-label": t("refDetachContext", "Detach reference context"),
+                onClick: () => {
+                  attachedReference = null;
+                  renderReferenceStrip();
+                },
+              },
+              [svgIcon("close", 12)]
+            ),
+          ]),
+          el("div", {
+            class: "rl-ref-pin-strip-meta rl-mono",
+            text: formatReferenceDeltaSummary(attachedReference),
+          }),
+        ])
+      );
+    }
 
     function renderRepro() {
       clear(reproSlot);
@@ -354,7 +392,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
 
     function submit() {
       let comment = textarea.value.trim();
-      if (!comment && !attachment && !attachedRepro) {
+      if (!comment && !attachment && !attachedRepro && !attachedReference) {
         textarea.focus();
         return;
       }
@@ -366,6 +404,11 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
           act: s.interactions || 0,
           err: s.consoleErrors || 0,
           net: s.failedRequests || 0,
+        });
+      } else if (!comment && attachedReference) {
+        comment = t("refAutoComment", "Alignment divergence vs {name}: {summary}", {
+          name: attachedReference.name,
+          summary: formatReferenceDeltaSummary(attachedReference),
         });
       }
       const rect = anchorEl.getBoundingClientRect();
@@ -393,6 +436,7 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
         attachment: attachment ? attachment.dataUrl : null,
         thumb: attachment ? attachment.thumbUrl : null,
         repro: attachedRepro || null,
+        reference: attachedReference || null,
         relX,
         relY,
         pageX: Math.round((clickPoint?.x ?? rect.right) + (window.scrollX || 0)),
@@ -435,10 +479,14 @@ export function createComposer(root, { t, lang, onSubmit, onCancel, onRecordRepr
       textarea.value = draftComment;
       updateCharMeter();
     }
+    renderReferenceStrip();
     renderRepro();
 
     const cardW = attachedRepro ? 396 : 356;
-    const cardMaxH = Math.min(attachedRepro ? 536 : 380, Math.max(300, window.innerHeight - 118));
+    const cardMaxH = Math.min(
+      attachedRepro ? 536 : attachedReference ? 468 : 380,
+      Math.max(300, window.innerHeight - 118)
+    );
     const pos = placePopover(
       anchorEl.getBoundingClientRect(),
       { width: cardW, height: cardMaxH },

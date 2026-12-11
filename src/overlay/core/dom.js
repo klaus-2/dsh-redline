@@ -19,8 +19,8 @@ export function escapeIdent(value) {
 export function isOverlayNode(node) {
   let cur = node;
   while (cur) {
-    if (cur.id === OVERLAY_HOST_ID) return true;
-    if (cur.dataset && cur.dataset.dshRedlineForce === "1") return true;
+    if (cur.id === OVERLAY_HOST_ID || cur.id === "dsh-redline-ref-layer") return true;
+    if (cur.dataset && (cur.dataset.dshRedlineForce === "1" || cur.dataset.dshRedlineIgnore === "1")) return true;
     const root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
     if (root && root.host && root.host.id === OVERLAY_HOST_ID) return true;
     cur = cur.parentNode || cur.host || null;

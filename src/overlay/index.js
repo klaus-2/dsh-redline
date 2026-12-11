@@ -31,6 +31,8 @@ import { createStyleInspector } from "./ui/style-inspector.js";
 import { createAuditDrawer } from "./ui/audit-drawer.js";
 import { createDrawStudio } from "./ui/draw-studio.js";
 import { createVisualDiff } from "./ui/visual-diff.js";
+import { createReferenceOverlay } from "./ui/reference-overlay.js";
+import { serializeReferenceForTransport } from "./core/reference-overlay.js";
 
 const THEMES = ["dark", "light", "hc"];
 
@@ -154,6 +156,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         pageY: p.pageY,
         screenshot: p.screenshot || p.attachment || null,
         repro: p.repro ? serializeReproForTransport(p.repro) : null,
+        reference: p.reference ? serializeReferenceForTransport(p.reference) : null,
         createdAt: p.createdAt,
       })),
     };
@@ -239,6 +242,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       thumb: draft.thumb || null,
       screenshot: draft.attachment || null,
       repro: draft.repro || null,
+      reference: draft.reference || null,
       resolved: false,
       relX: draft.relX ?? 0.92,
       relY: draft.relY ?? 0.14,
@@ -829,6 +833,33 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       }
       return rec;
     },
+    toggleReferenceOverlay() {
+      referenceOverlay.toggle();
+    },
+    openReferenceOverlay() {
+      referenceOverlay.open();
+    },
+    loadReferenceDataUrl(dataUrl, options = {}) {
+      return referenceOverlay.loadFromDataUrl(dataUrl, options);
+    },
+    startReferenceSnapPick() {
+      composer.close();
+      styleInspector.close(true);
+      pinInspector.close();
+      visualDiff.close();
+      reticle.hide();
+      store.setState({ mode: "reference-snap", selectedPinId: null, activeDiffId: null });
+      toasts.show(t("hintRefSnap", "Click any element to align the reference overlay over it · Esc cancels"));
+    },
+    startReferenceDivergencePin() {
+      composer.close();
+      styleInspector.close(true);
+      pinInspector.close();
+      visualDiff.close();
+      reticle.hide();
+      store.setState({ mode: "comment", selectedPinId: null, activeDiffId: null });
+      toasts.show(t("refAnnotateHint", "Reference locked · Click any misaligned element to drop a pin"));
+    },
     findBaselineForPin: (pin) => findBaselineForPin(store.getState().baselines, pin),
     highlightElement(target) {
       if (target) reticle.showHover(target, { rulerOn: true });
@@ -850,6 +881,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   const pinLedger = createPinLedger(root, { store, t, actions });
   const auditDrawer = createAuditDrawer(root, { store, t, actions });
   const visualDiff = createVisualDiff(root, { store, t, actions, apiBase: cfg.apiBase || "" });
+  const referenceOverlay = createReferenceOverlay(root, {
+    store,
+    t,
+    actions,
+    toasts,
+    pageUrl: () => cfg.pageUrl || window.location.href,
+  });
   async function submitSketchAsAnnotation(sketch) {
     const shot = await captureViewportWithSketch(sketch.dataUrl, {
       apiBase: cfg.apiBase || "",
@@ -917,6 +955,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       state.mode !== "draw" &&
       (state.mode === "comment" ||
         state.mode === "repro-pick" ||
+        state.mode === "reference-snap" ||
         state.mode === "adjust" ||
         state.mode === "group" ||
         state.rulerOn)
@@ -957,7 +996,15 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       store.setState({ viewportMenuOpen: false });
     }
 
-    if (state.mode === "repro-pick") {
+    if (state.mode === "reference-snap") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const target = pickPointAt(ev.clientX, ev.clientY);
+      if (!target) return;
+      reticle.hide();
+      referenceOverlay.alignToElement(target, cssPath(target), "match-width");
+      store.setState({ mode: "idle" });
+    } else if (state.mode === "repro-pick") {
       ev.preventDefault();
       ev.stopPropagation();
       const target = pickPointAt(ev.clientX, ev.clientY);
@@ -965,14 +1012,23 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       const repro = state.pendingRepro;
       store.setState({ mode: "idle", pendingRepro: null });
       lockedRefEl = target;
-      composer.open({ target, clickPoint: { x: ev.clientX, y: ev.clientY }, repro });
+      composer.open({
+        target,
+        clickPoint: { x: ev.clientX, y: ev.clientY },
+        repro,
+        reference: referenceOverlay.getAnnotationMetaForElement(target),
+      });
     } else if (state.mode === "comment") {
       ev.preventDefault();
       ev.stopPropagation();
       const target = pickPointAt(ev.clientX, ev.clientY);
       if (!target) return;
       lockedRefEl = target;
-      composer.open({ target, clickPoint: { x: ev.clientX, y: ev.clientY } });
+      composer.open({
+        target,
+        clickPoint: { x: ev.clientX, y: ev.clientY },
+        reference: referenceOverlay.getAnnotationMetaForElement(target),
+      });
     } else if (state.mode === "adjust") {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1026,6 +1082,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       ) {
         ev.preventDefault();
         actions.exitMode();
+      } else if (state.referenceOpen) {
+        ev.preventDefault();
+        store.setState({ referenceOpen: false });
       } else if (state.ledgerOpen) {
         store.setState({ ledgerOpen: false });
       }
@@ -1044,6 +1103,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       } else {
         void actions.startReproRecording();
       }
+    } else if (hotkeyMatches(ev, hk.reference || "o")) {
+      ev.preventDefault();
+      actions.toggleReferenceOverlay();
     } else if (hotkeyMatches(ev, hk.comment)) {
       ev.preventDefault();
       actions.toggleMode("comment");
@@ -1105,6 +1167,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     auditDrawer.render();
     pinInspector.refresh();
     visualDiff.refresh();
+    referenceOverlay.refresh();
     tour.refresh();
     return true;
   }
@@ -1228,6 +1291,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   }
 
   void hydrateBaselinesOnBoot();
+  void referenceOverlay.hydrate();
 
   void syncStateFromBridge({ hydratePins: true }).then((res) => {
     if (!res || typeof res !== "object") return;
@@ -1241,6 +1305,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     tour,
     visualDiff,
     reproRecorder,
+    referenceOverlay,
     applySettings: applyExternalSettings,
     syncSettings: () => syncStateFromBridge(),
     openTour: (chapterIdx = 0) => {
@@ -1249,6 +1314,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     },
     destroy() {
       reproRecorder.destroy();
+      referenceOverlay.destroy();
       stopDeliveredPoll();
       revealRoot();
       window.removeEventListener("mousemove", onMouseMove);

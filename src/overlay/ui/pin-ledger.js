@@ -214,6 +214,17 @@ export function createPinLedger(root, { store, t, actions }) {
               : null;
           })(),
           el("div", { class: "rl-list-text", text: summary }),
+          pin.reference
+            ? (() => {
+                const d = pin.reference.delta;
+                const fmt = (n) => (n > 0 ? `+${n}` : `${n}`);
+                const deltaStr = d ? ` · Δ${fmt(d.dx)},${fmt(d.dy)}px` : "";
+                return el("div", { class: "rl-ref-ledger-tag" }, [
+                  svgIcon("layers", 12),
+                  el("span", { text: `${pin.reference.name}${deltaStr}` }),
+                ]);
+              })()
+            : null,
           pin.repro
             ? (() => {
                 const rs = pin.repro.summary || {};

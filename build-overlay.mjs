@@ -18,6 +18,7 @@ const MODULES = [
   "core/capture.js",
   "core/repro-recorder.js",
   "core/baseline-diff.js",
+  "core/reference-overlay.js",
   "core/store.js",
   "core/hyperframes.js",
   "core/raf.js",
@@ -36,6 +37,7 @@ const MODULES = [
   "ui/audit-drawer.js",
   "ui/draw-studio.js",
   "ui/visual-diff.js",
+  "ui/reference-overlay.js",
   "index.js",
 ];
 

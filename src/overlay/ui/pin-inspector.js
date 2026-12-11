@@ -5,6 +5,7 @@ import { placePopover, roundPx } from "../core/geometry.js";
 import { buildCssPatch } from "../core/css-engine.js";
 import { auditElement, imageFormatHint, imageScaleNote } from "../core/color-a11y.js";
 import { buildReproCard } from "./repro-card.js";
+import { formatReferenceDeltaSummary } from "../core/reference-overlay.js";
 
 export function createPinInspector(root, { store, t, actions }) {
   let card = null;
@@ -250,6 +251,24 @@ export function createPinInspector(root, { store, t, actions }) {
         body.appendChild(
           el("div", { class: "rl-attach-preview" }, [
             el("img", { src: imgSrc, alt: t("capturedPinContextAlt", "Captured pin context") }),
+          ])
+        );
+      }
+
+      // Attached Reference Alignment metadata
+      if (latest.reference) {
+        body.appendChild(
+          el("div", { class: "rl-ref-pin-strip" }, [
+            el("div", { class: "rl-ref-pin-strip-head" }, [
+              el("span", { class: "rl-ref-pin-strip-title" }, [
+                svgIcon("layers", 12),
+                el("span", { text: t("refContextLabel", "Figma / Reference Alignment") }),
+              ]),
+            ]),
+            el("div", {
+              class: "rl-ref-pin-strip-meta rl-mono",
+              text: formatReferenceDeltaSummary(latest.reference),
+            }),
           ])
         );
       }

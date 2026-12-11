@@ -205,6 +205,9 @@ export function createDock(root, { store, t, actions }) {
     if (mode === "repro-pick") {
       tag = t("modeReproPick", "Attach Repro");
       hint = t("hintReproPick", "Click any element to attach the captured micro-repro · Esc cancels");
+    } else if (mode === "reference-snap") {
+      tag = t("modeRefSnap", "Align Mockup");
+      hint = t("hintRefSnap", "Click any element to align the reference overlay over it · Esc cancels");
     } else if (mode === "comment") {
       tag = t("modeComment", "Comment");
       hint = t("hintComment", "Click any element to drop a pin · Hold Alt to measure");
@@ -369,6 +372,9 @@ export function createDock(root, { store, t, actions }) {
       viewportWidth,
       state.viewportMenuOpen,
       state.reproRecording,
+      state.referenceOpen,
+      state.referenceActive,
+      state.referenceLocked,
     ]);
     if (dockKey === lastDockRenderKey && dockEl.childElementCount > 0) {
       if (state.reproRecording && dockRecTimerEl) {
@@ -502,6 +508,18 @@ export function createDock(root, { store, t, actions }) {
       onClick: () => actions.toggleMode("audit"),
     });
 
+    const refBtn = toolBtn({
+      icon: "layers",
+      iconOnly: true,
+      active: Boolean(state.referenceOpen || mode === "reference-snap"),
+      passive: Boolean(!state.referenceOpen && state.referenceActive),
+      title: `${t("toolReference", "Figma / Reference Overlay (Onion-Skin)")} (${formatHotkey(hk.reference || "o")})`,
+      onClick: () => actions.toggleReferenceOverlay(),
+    });
+    if (state.referenceActive) {
+      refBtn.classList.add("has-ref-active");
+    }
+
     const ledgerBtn = el(
       "button",
       {
@@ -573,6 +591,7 @@ export function createDock(root, { store, t, actions }) {
     dockEl.appendChild(groupBtn);
     dockEl.appendChild(rulerBtn);
     dockEl.appendChild(auditBtn);
+    dockEl.appendChild(refBtn);
     dockEl.appendChild(ledgerBtn);
     if (diffBtn) dockEl.appendChild(diffBtn);
     dockEl.appendChild(el("span", { class: "rl-divider" }));
