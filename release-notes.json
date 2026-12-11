@@ -1,9 +1,9 @@
 {
-  "version": "1.13.3",
+  "version": "1.14.0",
   "notes": {
-    "en": "- Restarting the DeepSeek Harness no longer disables the plugin, so it stays enabled without approving it again.\n- Reloading or updating the plugin now closes the previous local server, so only one Redline port stays open.",
-    "pt-BR": "- Reiniciar o DeepSeek Harness não desabilita mais o plugin, que continua ativo sem precisar de nova aprovação.\n- Recarregar ou atualizar o plugin fecha o servidor local anterior, mantendo só uma porta do Redline aberta.",
-    "zh-CN": "- 重启 DeepSeek Harness 后插件不再被禁用，无需重新批准即可保持启用。\n- 重新加载或更新插件时会关闭之前的本地服务器，只保留一个 Redline 端口。",
-    "ru": "- Перезапуск DeepSeek Harness больше не отключает плагин: он остаётся включённым без повторного подтверждения.\n- При перезагрузке или обновлении плагина прежний локальный сервер закрывается, и остаётся открытым только один порт Redline."
+    "en": "- A States & WCAG simulator previews color scheme, zoom, text spacing and reduced motion with live reflow diagnostics.\n- A Figma reference overlay compares a design against the live page with onion-skin and split controls.\n- A micro-repro recorder attaches the interaction trace, console errors and network failures to the comment.\n- Before/after visual diff, multi-element grouping and React/Vue/Svelte source mapping reach the agent as structured context.\n- The toolbar adapts from 240px panes to 2560px desktops and no longer overflows narrow viewports.",
+    "pt-BR": "- Um simulador de Estados & WCAG prevê esquema de cores, zoom, espaçamento de texto e movimento reduzido com diagnóstico de reflow ao vivo.\n- Um overlay de referência Figma compara o design com a página ao vivo com controles de onion-skin e split.\n- Um gravador de micro-repro anexa o traço de interações, erros de console e falhas de rede ao comentário.\n- Diff visual antes/depois, agrupamento multi-elemento e mapeamento de fonte React/Vue/Svelte chegam ao agente como contexto estruturado.\n- A barra de ferramentas se adapta de painéis de 240px a desktops de 2560px e não transborda mais viewport estreitas.",
+    "zh-CN": "- 状态与 WCAG 模拟器可预览配色、缩放、文字间距和减弱动态，并实时诊断回流。\n- Figma 参考叠加层可通过洋葱皮和分屏控件将设计稿与实际页面对比。\n- 微复现录制器会把交互轨迹、控制台错误和网络失败附加到评论中。\n- 前后视觉差异、多元素分组和 React/Vue/Svelte 源码映射会作为结构化上下文交给代理。\n- 工具栏从 240px 分栏到 2560px 桌面都能自适应，不再在窄视口中溢出。",
+    "ru": "- Симулятор состояний и WCAG показывает цветовую схему, масштаб, межбуквенный интервал и уменьшение движения с живой диагностикой reflow.\n- Оверлей эталона Figma сравнивает макет с живой страницей через onion-skin и сплит-контролы.\n- Записыватель микрорепро прикладывает к комментарию трассировку действий, ошибки консоли и сетевые сбои.\n- Визуальное сравнение до/после, группировка нескольких элементов и сопоставление исходников React/Vue/Svelte доходят до агента как структурированный контекст.\n- Панель инструментов адаптируется от панелей 240px до мониторов 2560px и больше не выходит за узкие окна."
   }
 }

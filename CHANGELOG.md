@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-11
+
+### Added
+
+- **A state simulator previews pages under WCAG conditions.** The viewport button opens a States & WCAG Simulator panel with color scheme, zoom (1.4.4), text spacing (1.4.12) and reduced motion toggles, live reflow and clipping diagnostics, and viewport presets from 320px to 2560px with custom widths up to 4000px. ([`0177354`](https://github.com/klaus-2/dsh-redline/commit/0177354))
+
+- **A Figma reference overlay compares a design against the live page.** Load a reference image, align it to a DOM element or by width, adjust onion-skin opacity and a split slider, lock the overlay to the page scroll, and capture the comparison as a pin with the measured pixel deltas. ([`e5c34bb`](https://github.com/klaus-2/dsh-redline/commit/e5c34bb))
+
+- **A before/after visual diff tracks a captured baseline.** The compare tool captures a baseline screenshot of the page, watches for a patch or reload, highlights the changed pixels, computes the difference percentage, and attaches the diff to the pin ledger entry. ([`39d5da0`](https://github.com/klaus-2/dsh-redline/commit/39d5da0))
+
+- **A micro-repro recorder captures a bug with its trace.** The Repro button records 3 to 8 seconds of interactions, console errors and network failures, can clip the browser tab video, and attaches the full trace to the comment so the agent receives what actually happened instead of a description. ([`5137dae`](https://github.com/klaus-2/dsh-redline/commit/5137dae))
+
+- **The overlay now maps React, Vue, Svelte, Astro and custom elements to their source files.** A comment on a component carries the file, line and column, the component name and its owner stack, resolved from React 18 fibers, React 19 RSC stacks, Vue parent components, Svelte metadata or the devtools attributes, and printed in the context delivered to the agent. ([`0db2c46`](https://github.com/klaus-2/dsh-redline/commit/0db2c46))
+
+- **Multi-element grouping captures one annotation for several targets.** Group mode selects multiple elements on the page and submits a single comment that reaches the agent with each element's selector, source map and captured metadata in one structured block. ([`014938b`](https://github.com/klaus-2/dsh-redline/commit/014938b))
+
+- **The toolbar keeps every tool reachable on a narrow screen.** A four tier responsive engine (full, compact desktop, tablet, mobile) hides keyboard hints and labels, switches to icon only buttons, moves secondary tools into a More menu on phones, and keeps the bar and its mode ribbon inside the visible viewport from 240px split panes to 2560px desktops. ([`014938b`](https://github.com/klaus-2/dsh-redline/commit/014938b), [`b43fadc`](https://github.com/klaus-2/dsh-redline/commit/b43fadc))
+
+### Fixed
+
+- **The toolbar and its mode ribbon no longer overflow narrow viewports.** The width chain from the wrapper through the inner container to the mode ribbon now clamps to the visible pane instead of the toolbar's own content, the drag tether no longer extends the document width while hidden, and the ultra-compact mobile layout wraps instead of cutting buttons off at the right edge. ([`60306de`](https://github.com/klaus-2/dsh-redline/commit/60306de))
+
+- **Magnetic dock dragging stays smooth under pointer pressure.** The frame scheduler, pointer capture and compositor-friendly transforms keep the dock, ghost and tether tracking the pointer on high refresh displays, with reduced motion honored throughout. ([`5f9d62c`](https://github.com/klaus-2/dsh-redline/commit/5f9d62c), [`eee608c`](https://github.com/klaus-2/dsh-redline/commit/eee608c))
+
 ## [1.13.3] - 2026-12-10
 
 ### Fixed
