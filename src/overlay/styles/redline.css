@@ -193,11 +193,15 @@
   pointer-events: none;
   z-index: 64;
   opacity: 0;
-  transition: opacity 180ms var(--rl-ease);
+  visibility: hidden;
+  contain: strict;
+  transition: opacity 180ms var(--rl-ease), visibility 0s linear 180ms;
 }
 
 .rl-dropzones.is-dragging {
   opacity: 1;
+  visibility: visible;
+  transition: none;
 }
 
 .rl-drop-scrim {
@@ -205,7 +209,9 @@
   inset: 0;
   background: radial-gradient(ellipse 85% 70% at 50% 50%, transparent 45%, rgba(9, 11, 15, 0.22) 100%);
   opacity: 0;
-  transition: opacity 220ms var(--rl-ease);
+  will-change: opacity;
+  contain: strict;
+  transition: opacity 160ms var(--rl-ease);
 }
 
 #rl-root[data-theme="light"] .rl-drop-scrim {
@@ -216,6 +222,8 @@
   opacity: 1;
   pointer-events: auto;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   cursor: grabbing;
 }
 
@@ -223,7 +231,7 @@
   position: fixed;
   top: 0;
   left: 0;
-  width: 1px;
+  width: 1000px;
   height: 1.5px;
   transform-origin: 0 50%;
   background: linear-gradient(90deg, color-mix(in srgb, var(--rl-ink) 30%, transparent), color-mix(in srgb, var(--rl-ink) 82%, transparent));
@@ -300,6 +308,7 @@
     0 14px 36px -10px color-mix(in srgb, var(--rl-ink) 38%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
   opacity: 0;
+  contain: layout style;
   will-change: transform, opacity;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms var(--rl-ease);
 }
@@ -413,6 +422,7 @@
   align-items: inherit;
   gap: 7px;
   pointer-events: none;
+  contain: layout style;
   will-change: transform;
 }
 
@@ -433,6 +443,12 @@
   opacity: 0;
   transform: scale(0.96);
   pointer-events: none;
+  transition: none;
+}
+
+.rl-dock-wrap.is-dragging-dock .rl-ribbon {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .rl-ribbon {
@@ -568,6 +584,7 @@
   place-items: center;
   color: var(--rl-text-muted);
   cursor: grab;
+  touch-action: none;
   border-radius: 7px;
   transition: color 140ms var(--rl-ease), background 140ms var(--rl-ease), transform 140ms var(--rl-ease);
 }
@@ -583,6 +600,7 @@
 
 .rl-brand-mark {
   cursor: grab;
+  touch-action: none;
   width: 26px;
   height: 26px;
   border-radius: 8px;
@@ -2084,6 +2102,7 @@
   flex-direction: inherit;
   align-items: inherit;
   pointer-events: none;
+  contain: layout style;
   will-change: transform;
 }
 
@@ -3246,11 +3265,9 @@
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  #rl-root .rl-dock-wrap.is-dragging-dock .rl-dock-inner,
-  #rl-root .rl-draw-wrap.is-dragging-dock .rl-draw-inner {
-    transition: transform 12ms linear;
-  }
+#rl-root .rl-dock-wrap.is-dragging-dock .rl-dock-inner,
+#rl-root .rl-draw-wrap.is-dragging-dock .rl-draw-inner {
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

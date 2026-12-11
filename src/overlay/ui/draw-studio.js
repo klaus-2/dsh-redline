@@ -817,7 +817,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     ensureCanvas();
     canvas.classList.remove("is-passive");
     canvas.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("keydown", onKeyDown, true);
 

@@ -44,7 +44,9 @@ export function createDock(root, { store, t, actions }) {
     t,
     onDragStart: () => {
       closeVpMenu();
-      store.setState({ viewportMenuOpen: false });
+      if (store.getState().viewportMenuOpen) {
+        store.setState({ viewportMenuOpen: false });
+      }
     },
   });
 

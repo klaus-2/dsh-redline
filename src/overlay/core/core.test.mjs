@@ -638,6 +638,31 @@ test("raf: flush() commits synchronously, handles timestamp skew, and cancel() c
   assert.deepEqual(commits[4], { ts: 1, dt: 0 });
 });
 
+test("raf: uncapped mode (fps=0) commits 1:1 on every native vsync and coalesces burst schedules", () => {
+  for (const displayHz of [60, 144, 300]) {
+    const stub = createRafStub();
+    const commits = [];
+    const scheduler = createFrameScheduler((ts, dt) => commits.push({ ts, dt }), 0, stub);
+    const frameInterval = 1000 / displayHz;
+
+    for (let k = 0; k < displayHz; k += 1) {
+      // Simulate high-polling-rate pointer bursts between vsync ticks
+      scheduler.schedule();
+      scheduler.schedule();
+      scheduler.schedule();
+      assert.equal(stub.size, 1);
+      stub.step(k * frameInterval);
+    }
+
+    assert.equal(commits.length, displayHz, `expected ${displayHz} commits at ${displayHz}Hz`);
+    assert.equal(scheduler.isPending(), false);
+    assert.equal(stub.size, 0);
+    // Idle frame must not wake rAF
+    assert.equal(stub.step(1000 + frameInterval), false);
+    assert.equal(commits.length, displayHz);
+  }
+});
+
 test("geometry: stepDockTilt matches the 60Hz tilt formula and stays frame-rate independent", () => {
   const REF_DT = 1000 / 60;
   const originalStep = (currentTilt, vx) => {

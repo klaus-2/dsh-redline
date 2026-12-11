@@ -1,6 +1,6 @@
 import { el } from "./dom-builder.js";
 import { TOOLBAR_DOCKS } from "../core/store.js";
-import { computeDockRect, pickBestDock, stepDockTilt } from "../core/geometry.js";
+import { computeDockRect, stepDockTilt } from "../core/geometry.js";
 import { createFrameScheduler } from "../core/raf.js";
 
 const DOCK_LABEL_KEYS = {
@@ -11,6 +11,12 @@ const DOCK_LABEL_KEYS = {
   "bottom-center": ["mainToolbarDockBottomCenter", "Bottom center"],
   "bottom-right": ["mainToolbarDockBottomRight", "Bottom right"],
 };
+
+const DOCK_HYSTERESIS = 26;
+const MAGNET_RADIUS = 260;
+const TETHER_BASE_WIDTH = 1000;
+const MOVE_LISTENER_OPTS = { capture: true, passive: true };
+const PASSIVE_LISTENER_OPTS = { passive: true };
 
 function prefersReducedMotion() {
   return (
@@ -81,17 +87,40 @@ export function createMagneticDockController(
     return t(pair[0], pair[1]);
   }
 
-  function adjustedDockRect(pos, barSize, vp) {
-    const base = computeDockRect(pos, barSize, vp);
+  function buildDockTable(barSize, vpWidth, vpHeight) {
+    const vw = Math.max(320, Number(vpWidth) || 1280);
+    const vh = Math.max(240, Number(vpHeight) || 800);
+    const vp = { width: vw, height: vh };
     const avoid = typeof getAvoidDock === "function" ? getAvoidDock() : null;
-    if (avoid && pos.startsWith("top-") === avoid.startsWith("top-")) {
-      const shift = 92;
-      const top = pos.startsWith("top")
-        ? Math.min(vp.height - barSize.height - 16, base.top + shift)
-        : Math.max(16, base.top - shift);
-      return { ...base, top };
-    }
-    return base;
+    const avoidIsTop = avoid ? avoid.startsWith("top-") : null;
+
+    return TOOLBAR_DOCKS.map((slot) => {
+      const isTop = slot.startsWith("top");
+      const isLeft = slot.endsWith("left");
+      const isRight = slot.endsWith("right");
+      const baseRect = computeDockRect(slot, barSize, vp);
+      const rect =
+        avoid && isTop === avoidIsTop
+          ? {
+              ...baseRect,
+              top: isTop
+                ? Math.min(vh - barSize.height - 16, baseRect.top + 92)
+                : Math.max(16, baseRect.top - 92),
+            }
+          : baseRect;
+      return {
+        dock: slot,
+        anchorX: isLeft ? vw * 0.18 : isRight ? vw * 0.82 : vw * 0.5,
+        anchorY: isTop ? vh * 0.16 : vh * 0.84,
+        baseCx: baseRect.left + baseRect.width / 2,
+        baseCy: baseRect.top + baseRect.height / 2,
+        rect,
+        targetCx: rect.left + rect.width / 2,
+        targetCy: rect.top + rect.height / 2,
+        label: dockLabelText(slot),
+        zoneNode: zoneMap.get(slot) || null,
+      };
+    });
   }
 
   function cancelSettleTimers() {
@@ -203,46 +232,70 @@ export function createMagneticDockController(
 
     const startX = ev.clientX;
     const startY = ev.clientY;
+    const activePointerId = typeof ev.pointerId === "number" ? ev.pointerId : null;
     const startDock = getDock();
     const startRect = barEl.getBoundingClientRect();
     const barSize = { width: Math.round(startRect.width), height: Math.round(startRect.height) };
+    const halfBarW = barSize.width / 2;
+    const halfBarH = barSize.height / 2;
     const threshold = immediate ? 3 : 5;
+    const reducedMotion = prefersReducedMotion();
+
+    let vpWidth = window.innerWidth;
+    let vpHeight = window.innerHeight;
+    let maxLeft = Math.max(8, vpWidth - barSize.width - 8);
+    let maxTop = Math.max(8, vpHeight - barSize.height - 8);
+    let dockTable = buildDockTable(barSize, vpWidth, vpHeight);
+    let bestEntry = dockTable.find((entry) => entry.dock === startDock) || dockTable[0];
 
     let engaged = false;
-    let bestDock = startDock;
-    let bestRect = adjustedDockRect(startDock, barSize, {
-      width: window.innerWidth,
-      height: window.innerHeight,
-    });
-    let magnetStrength = 0;
-
+    let pointerCaptured = false;
     let pointerX = startX;
     let pointerY = startY;
     let prevPointerX = startX;
     let tiltDeg = 0;
-    const dragScheduler = createFrameScheduler(renderDragFrame, 75);
+    let lastScale = reducedMotion ? 1 : 1.024;
+    const dragScheduler = createFrameScheduler(renderDragFrame, 0);
 
+    let lastInnerTransform = "";
+    let lastGhostWidth = "";
+    let lastGhostHeight = "";
+    let lastGhostDock = "";
+    let lastGhostTransform = "";
+    let ghostInstantState = 0;
     let lastTetherAlpha = "";
+    let lastTetherLineTransform = "";
     let lastTetherDotTransform = "";
 
-    function positionGhost(rect, dockPos, instant = false) {
-      ghost.style.width = `${rect.width}px`;
-      ghost.style.height = `${rect.height}px`;
-      ghost.dataset.dock = dockPos;
-      ghostLabel.textContent = dockLabelText(dockPos);
+    function positionGhost(entry, instant = false) {
+      const { rect, dock: dockPos, label } = entry;
+      const w = `${rect.width}px`;
+      const h = `${rect.height}px`;
+      if (w !== lastGhostWidth) {
+        lastGhostWidth = w;
+        ghost.style.width = w;
+      }
+      if (h !== lastGhostHeight) {
+        lastGhostHeight = h;
+        ghost.style.height = h;
+      }
+      if (dockPos !== lastGhostDock) {
+        lastGhostDock = dockPos;
+        ghost.dataset.dock = dockPos;
+        ghostLabel.textContent = label;
+      }
+      const nextTransform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
       if (instant) {
         ghost.classList.add("is-instant");
-        ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
-        void ghost.offsetHeight;
-        ghost.classList.remove("is-instant");
-      } else {
-        ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+        ghostInstantState = 1;
+      }
+      if (nextTransform !== lastGhostTransform) {
+        lastGhostTransform = nextTransform;
+        ghost.style.transform = nextTransform;
       }
     }
 
-    function updateTether(fromCx, fromCy, toRect) {
-      const toCx = toRect.left + toRect.width / 2;
-      const toCy = toRect.top + toRect.height / 2;
+    function updateTether(fromCx, fromCy, toCx, toCy) {
       const dx = toCx - fromCx;
       const dy = toCy - fromCy;
       const dist = Math.hypot(dx, dy);
@@ -255,12 +308,25 @@ export function createMagneticDockController(
       }
       if (alpha <= 0.01) return;
 
-      tetherLine.style.transform = `translate3d(${fromCx.toFixed(1)}px, ${fromCy.toFixed(1)}px, 0) rotate(${Math.atan2(dy, dx).toFixed(4)}rad) scaleX(${dist.toFixed(1)})`;
+      const lineTransform = `translate3d(${fromCx.toFixed(1)}px, ${fromCy.toFixed(1)}px, 0) rotate(${Math.atan2(dy, dx).toFixed(4)}rad) scaleX(${(dist / TETHER_BASE_WIDTH).toFixed(4)})`;
+      if (lineTransform !== lastTetherLineTransform) {
+        lastTetherLineTransform = lineTransform;
+        tetherLine.style.transform = lineTransform;
+      }
       const dotTransform = `translate3d(${(toCx - 3.5).toFixed(1)}px, ${(toCy - 3.5).toFixed(1)}px, 0)`;
       if (dotTransform !== lastTetherDotTransform) {
         lastTetherDotTransform = dotTransform;
         tetherEndDot.style.transform = dotTransform;
       }
+    }
+
+    function syncViewportMetrics() {
+      vpWidth = window.innerWidth;
+      vpHeight = window.innerHeight;
+      maxLeft = Math.max(8, vpWidth - barSize.width - 8);
+      maxTop = Math.max(8, vpHeight - barSize.height - 8);
+      dockTable = buildDockTable(barSize, vpWidth, vpHeight);
+      bestEntry = dockTable.find((entry) => entry.dock === bestEntry.dock) || dockTable[0];
     }
 
     function engageDrag() {
@@ -269,74 +335,90 @@ export function createMagneticDockController(
       cancelSettleTimers();
       if (onDragStart) onDragStart();
 
-      document.body.style.cursor = "grabbing";
-      document.body.style.userSelect = "none";
-
       wrap.classList.remove("is-settling-dock");
       wrap.classList.add("is-dragging-dock");
-      inner.style.transition = prefersReducedMotion() ? "none" : "";
+      inner.style.transition = "none";
 
-      const vp = { width: window.innerWidth, height: window.innerHeight };
-      bestRect = adjustedDockRect(startDock, barSize, vp);
-      positionGhost(bestRect, startDock, true);
+      syncViewportMetrics();
+      bestEntry = dockTable.find((entry) => entry.dock === startDock) || dockTable[0];
+      positionGhost(bestEntry, true);
       for (const [pos, node] of zoneMap.entries()) {
-        node.classList.toggle("is-hot", pos === bestDock);
+        node.classList.toggle("is-hot", pos === bestEntry.dock);
       }
       dropzones.classList.add("is-dragging");
+
+      if (activePointerId !== null && typeof dropScrim.setPointerCapture === "function") {
+        try {
+          dropScrim.setPointerCapture(activePointerId);
+          pointerCaptured = true;
+        } catch {
+          pointerCaptured = false;
+        }
+      }
+
       dragScheduler.schedule();
     }
 
     function renderDragFrame(_ts, dt) {
       if (!engaged) return;
 
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const rawDx = pointerX - startX;
-      const rawDy = pointerY - startY;
+      if (ghostInstantState === 1) {
+        ghostInstantState = 2;
+      } else if (ghostInstantState === 2) {
+        ghostInstantState = 0;
+        ghost.classList.remove("is-instant");
+      }
 
-      const minLeft = 8;
-      const maxLeft = Math.max(8, vw - barSize.width - 8);
-      const minTop = 8;
-      const maxTop = Math.max(8, vh - barSize.height - 8);
+      const desiredLeft = startRect.left + (pointerX - startX);
+      const desiredTop = startRect.top + (pointerY - startY);
+      const clampedLeft = desiredLeft < 8 ? 8 : desiredLeft > maxLeft ? maxLeft : desiredLeft;
+      const clampedTop = desiredTop < 8 ? 8 : desiredTop > maxTop ? maxTop : desiredTop;
 
-      const desiredLeft = startRect.left + rawDx;
-      const desiredTop = startRect.top + rawDy;
-      const clampedLeft = Math.max(minLeft, Math.min(maxLeft, desiredLeft));
-      const clampedTop = Math.max(minTop, Math.min(maxTop, desiredTop));
+      const centerX = clampedLeft + halfBarW;
+      const centerY = clampedTop + halfBarH;
 
-      const centerX = clampedLeft + barSize.width / 2;
-      const centerY = clampedTop + barSize.height / 2;
+      let chosen = dockTable[0];
+      let bestScore = Infinity;
+      const currentDock = bestEntry.dock;
+      for (let i = 0; i < dockTable.length; i += 1) {
+        const entry = dockTable[i];
+        const anchorDist = Math.hypot(pointerX - entry.anchorX, pointerY - entry.anchorY);
+        const score = entry.dock === currentDock ? Math.max(0, anchorDist - DOCK_HYSTERESIS) : anchorDist;
+        if (score < bestScore) {
+          bestScore = score;
+          chosen = entry;
+        }
+      }
 
-      const vp = { width: vw, height: vh };
-      const snap = pickBestDock({ x: pointerX, y: pointerY }, barSize, vp, bestDock);
-      const dockChanged = snap.dock !== bestDock;
-      bestDock = snap.dock;
-      bestRect = adjustedDockRect(bestDock, barSize, vp);
-      magnetStrength = snap.magnetStrength;
+      if (chosen !== bestEntry) {
+        if (bestEntry.zoneNode) bestEntry.zoneNode.classList.remove("is-hot");
+        if (chosen.zoneNode) chosen.zoneNode.classList.add("is-hot");
+        bestEntry = chosen;
+        positionGhost(bestEntry, false);
+      }
 
+      const distToBase = Math.hypot(pointerX - bestEntry.baseCx, pointerY - bestEntry.baseCy);
+      const magnetStrength = Math.max(0, Math.min(1, 1 - distToBase / MAGNET_RADIUS));
       const pullFactor = magnetStrength > 0.3 ? (magnetStrength - 0.3) * 0.22 : 0;
-      const targetCx = bestRect.left + bestRect.width / 2;
-      const targetCy = bestRect.top + bestRect.height / 2;
-      const pulledLeft = clampedLeft + (targetCx - centerX) * pullFactor;
-      const pulledTop = clampedTop + (targetCy - centerY) * pullFactor;
+
+      const pulledLeft = clampedLeft + (bestEntry.targetCx - centerX) * pullFactor;
+      const pulledTop = clampedTop + (bestEntry.targetCy - centerY) * pullFactor;
 
       const tx = pulledLeft - startRect.left;
       const ty = pulledTop - startRect.top;
 
-      tiltDeg = stepDockTilt(tiltDeg, pointerX - prevPointerX, dt, prefersReducedMotion());
+      tiltDeg = stepDockTilt(tiltDeg, pointerX - prevPointerX, dt, reducedMotion);
       prevPointerX = pointerX;
 
-      const scale = prefersReducedMotion() ? 1 : 1.024 - pullFactor * 0.06;
-      inner.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(3)}) rotate(${tiltDeg.toFixed(2)}deg)`;
-
-      if (dockChanged) {
-        positionGhost(bestRect, bestDock);
-        for (const [pos, node] of zoneMap.entries()) {
-          node.classList.toggle("is-hot", pos === bestDock);
-        }
+      const scale = reducedMotion ? 1 : 1.024 - pullFactor * 0.06;
+      lastScale = scale;
+      const nextInnerTransform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(3)}) rotate(${tiltDeg.toFixed(2)}deg)`;
+      if (nextInnerTransform !== lastInnerTransform) {
+        lastInnerTransform = nextInnerTransform;
+        inner.style.transform = nextInnerTransform;
       }
 
-      updateTether(pulledLeft + barSize.width / 2, pulledTop + barSize.height / 2, bestRect);
+      updateTether(pulledLeft + halfBarW, pulledTop + halfBarH, bestEntry.targetCx, bestEntry.targetCy);
 
       if (Math.abs(tiltDeg) > 0.05) {
         dragScheduler.schedule();
@@ -344,11 +426,22 @@ export function createMagneticDockController(
     }
 
     function teardown(commit) {
-      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointermove", onMove, MOVE_LISTENER_OPTS);
       window.removeEventListener("pointerup", onUp, true);
       window.removeEventListener("pointercancel", onCancel, true);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("resize", onResize, PASSIVE_LISTENER_OPTS);
       activeDragCleanup = null;
+
+      if (pointerCaptured && activePointerId !== null && typeof dropScrim.releasePointerCapture === "function") {
+        try {
+          dropScrim.releasePointerCapture(activePointerId);
+        } catch {
+          // Ignore if browser already released capture
+        }
+        pointerCaptured = false;
+      }
 
       if (!engaged) {
         dragScheduler.cancel();
@@ -361,15 +454,14 @@ export function createMagneticDockController(
       engaged = false;
       dragging = false;
 
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
+      ghost.classList.remove("is-instant");
       dropzones.classList.remove("is-dragging");
       tetherLine.style.opacity = "0";
       tetherEndDot.style.opacity = "0";
-      for (const node of zoneMap.values()) node.classList.remove("is-hot");
+      if (bestEntry?.zoneNode) bestEntry.zoneNode.classList.remove("is-hot");
 
-      const finalDock = commit ? bestDock : startDock;
-      playFlipSettle(dropRect, finalDock, { fromScale: 1.022, pulse: commit });
+      const finalDock = commit ? bestEntry.dock : startDock;
+      playFlipSettle(dropRect, finalDock, { fromScale: reducedMotion ? 1 : lastScale, pulse: commit });
       if (onDragEnd) onDragEnd(finalDock, commit);
     }
 
@@ -380,6 +472,13 @@ export function createMagneticDockController(
         if (Math.hypot(pointerX - startX, pointerY - startY) < threshold) return;
         engageDrag();
       }
+      dragScheduler.schedule();
+    };
+
+    const onResize = () => {
+      if (!engaged) return;
+      syncViewportMetrics();
+      positionGhost(bestEntry, true);
       dragScheduler.schedule();
     };
 
@@ -394,10 +493,12 @@ export function createMagneticDockController(
     };
 
     activeDragCleanup = () => teardown(false);
-    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointermove", onMove, MOVE_LISTENER_OPTS);
     window.addEventListener("pointerup", onUp, true);
     window.addEventListener("pointercancel", onCancel, true);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("resize", onResize, PASSIVE_LISTENER_OPTS);
   }
 
   return {

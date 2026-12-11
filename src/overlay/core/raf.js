@@ -4,7 +4,7 @@
 export function createFrameScheduler(fn, fps = 60, deps = {}) {
   const requestFrame = deps.requestAnimationFrame || ((cb) => requestAnimationFrame(cb));
   const cancelFrame = deps.cancelAnimationFrame || ((id) => cancelAnimationFrame(id));
-  const minInterval = 1000 / fps - 1;
+  const minInterval = Number.isFinite(fps) && fps > 0 ? 1000 / fps - 1 : 0;
 
   let lastRun = null;
   let pending = false;
@@ -18,7 +18,7 @@ export function createFrameScheduler(fn, fps = 60, deps = {}) {
 
   function frame(ts) {
     rafId = 0;
-    const throttled = lastRun !== null && ts >= lastRun && ts - lastRun < minInterval;
+    const throttled = minInterval > 0 && lastRun !== null && ts >= lastRun && ts - lastRun < minInterval;
     if (!throttled) {
       pending = false;
       commit(ts);

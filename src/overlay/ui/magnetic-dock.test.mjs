@@ -418,10 +418,15 @@ test("magnetic dock: steady drag avoids repeated ghost and SVG writes", () => {
   }
 });
 
-test("magnetic dock: slot change updates ghost without forced reflow", () => {
+test("magnetic dock: slot change updates ghost without forced reflow or body style thrash", () => {
   const harness = makeHarness();
   try {
     startDrag(harness);
+    assert.equal(harness.metrics.ghostOffsetHeightReads, 0);
+    assert.equal(harness.metrics.ghostOffsetWidthReads, 0);
+    assert.equal(globalThis.document.body.style.cursor, "");
+    assert.equal(globalThis.document.body.style.userSelect, "");
+
     harness.raf.step(1000 / 60);
     harness.resetMetrics();
     harness.clock.now = 20;
@@ -434,7 +439,11 @@ test("magnetic dock: slot change updates ghost without forced reflow", () => {
     assert.equal(findByClass(harness.root, "rl-dropzones").classList.contains("is-dragging"), true);
     assert.equal(label.textContent, "Top left");
     assert.equal(ghost.style.transform, "translate3d(16px, 16px, 0)");
+    assert.equal(ghost.classList.contains("is-instant"), false);
     assert.equal(harness.metrics.ghostOffsetWidthReads, 0);
+    assert.equal(harness.metrics.ghostOffsetHeightReads, 0);
+    assert.equal(harness.metrics.ghostWidthWrites, 0);
+    assert.equal(harness.metrics.ghostHeightWrites, 0);
   } finally {
     harness.dispose();
   }
@@ -453,28 +462,43 @@ test("magnetic dock: clears input shield and pending frames on teardown", () => 
   }
 });
 
-test("magnetic dock: commits at least 55fps on a 144Hz display", () => {
-  const at144Hz = runCadence(144);
+test("magnetic dock: tracks native display vsync without beat-frequency drops at 144Hz", () => {
+  const at144Hz = runCadence(144, 1000);
   const at144Hz60Input = runCadence(144, 60);
-  for (const result of [at144Hz, at144Hz60Input]) {
-    assert.ok(result.commitsPerSecond >= 55, `commit rate: ${result.commitsPerSecond}`);
-    assert.ok(result.maxIntervalMs <= 25, `max interval: ${result.maxIntervalMs}`);
-    assert.equal(result.gapsOver100ms, 0);
-  }
+
+  assert.ok(at144Hz.commitsPerSecond >= 140 && at144Hz.commitsPerSecond <= 146, `144Hz commit rate: ${at144Hz.commitsPerSecond}`);
+  assert.ok(at144Hz.maxIntervalMs <= 8, `144Hz max interval: ${at144Hz.maxIntervalMs}`);
+  assert.ok(at144Hz.maxInputLatencyMs <= 8, `144Hz input latency: ${at144Hz.maxInputLatencyMs}`);
+  assert.equal(at144Hz.gapsOver100ms, 0);
+
+  assert.ok(at144Hz60Input.commitsPerSecond >= 58, `144Hz/60in commit rate: ${at144Hz60Input.commitsPerSecond}`);
+  assert.ok(at144Hz60Input.maxIntervalMs <= 25, `144Hz/60in max interval: ${at144Hz60Input.maxIntervalMs}`);
+  assert.equal(at144Hz60Input.gapsOver100ms, 0);
 });
 
-test("magnetic dock: keeps 60Hz commits and tilt at 60Hz and 300Hz", () => {
-  const at60Hz = runCadence(60);
-  const at300Hz = runCadence(300);
+test("magnetic dock: tracks 1:1 native vsync with frame-rate-independent tilt at 60Hz, 120Hz, and 300Hz", () => {
+  const at60Hz = runCadence(60, 1000);
+  const at120Hz = runCadence(120, 1000);
+  const at300Hz = runCadence(300, 1000);
 
-  for (const result of [at60Hz, at300Hz]) {
-    assert.ok(result.commitsPerSecond >= 55 && result.commitsPerSecond <= 77, `commit rate: ${result.commitsPerSecond}`);
-    assert.ok(result.maxIntervalMs <= 20, `max interval: ${result.maxIntervalMs}`);
+  assert.ok(at60Hz.commitsPerSecond >= 58 && at60Hz.commitsPerSecond <= 62, `60Hz rate: ${at60Hz.commitsPerSecond}`);
+  assert.ok(at60Hz.maxIntervalMs <= 18, `60Hz max interval: ${at60Hz.maxIntervalMs}`);
+  assert.ok(at60Hz.maxInputLatencyMs <= 18, `60Hz latency: ${at60Hz.maxInputLatencyMs}`);
+
+  assert.ok(at120Hz.commitsPerSecond >= 118 && at120Hz.commitsPerSecond <= 122, `120Hz rate: ${at120Hz.commitsPerSecond}`);
+  assert.ok(at120Hz.maxIntervalMs <= 9.5, `120Hz max interval: ${at120Hz.maxIntervalMs}`);
+  assert.ok(at120Hz.maxInputLatencyMs <= 9.5, `120Hz latency: ${at120Hz.maxInputLatencyMs}`);
+
+  assert.ok(at300Hz.commitsPerSecond >= 295 && at300Hz.commitsPerSecond <= 305, `300Hz rate: ${at300Hz.commitsPerSecond}`);
+  assert.ok(at300Hz.maxIntervalMs <= 4, `300Hz max interval: ${at300Hz.maxIntervalMs}`);
+  assert.ok(at300Hz.maxInputLatencyMs <= 4, `300Hz latency: ${at300Hz.maxInputLatencyMs}`);
+
+  for (const result of [at60Hz, at120Hz, at300Hz]) {
     assert.equal(result.gapsOver100ms, 0);
-    assert.ok(result.maxInputLatencyMs <= 20, `input latency: ${result.maxInputLatencyMs}`);
     assert.equal(result.pendingRafs, 0);
     assert.equal(result.tetherOpacity, "0");
   }
+  assert.ok(Math.abs(at60Hz.maxAbsTilt - at120Hz.maxAbsTilt) < 0.25, `${at60Hz.maxAbsTilt} vs ${at120Hz.maxAbsTilt}`);
   assert.ok(Math.abs(at60Hz.maxAbsTilt - at300Hz.maxAbsTilt) < 0.25, `${at60Hz.maxAbsTilt} vs ${at300Hz.maxAbsTilt}`);
 });
 
@@ -598,28 +622,23 @@ test("magnetic dock CSS: drag feedback matches tested H6 without changing restin
   }
 });
 
-test("magnetic dock CSS: bar transform interpolation is limited to no-preference drag", () => {
-  const match = /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{([\s\S]*?)\n\}/.exec(css);
-  assert.ok(match, "no-preference media rule exists");
-  const media = match[1];
-  for (const selector of [
-    "#rl-root .rl-dock-wrap.is-dragging-dock .rl-dock-inner",
-    "#rl-root .rl-draw-wrap.is-dragging-dock .rl-draw-inner",
-  ]) {
-    assert.ok(media.includes(selector));
-  }
-  assert.match(cssDeclaration("#rl-root .rl-dock-wrap.is-dragging-dock .rl-dock-inner", media), /transition:\s*transform 12ms linear/);
-  assert.match(cssDeclaration("#rl-root .rl-draw-wrap.is-dragging-dock .rl-draw-inner", media), /transition:\s*transform 12ms linear/);
-  assert.doesNotMatch(css.replace(match[0], ""), /\.rl-(?:dock|draw)-wrap\.is-dragging-dock \.rl-(?:dock|draw)-inner\s*\{[^}]*transition:\s*transform 12ms linear/s);
+test("magnetic dock CSS: active drag disables transform transition to avoid per-frame transition restarts", () => {
+  assert.match(cssDeclaration("#rl-root .rl-dock-wrap.is-dragging-dock .rl-dock-inner"), /transition:\s*none/);
+  assert.match(cssDeclaration("#rl-root .rl-draw-wrap.is-dragging-dock .rl-draw-inner"), /transition:\s*none/);
+  assert.doesNotMatch(css, /transition:\s*transform 12ms linear/);
+  assert.match(cssDeclaration(".rl-dock-wrap.is-dragging-dock .rl-ribbon"), /backdrop-filter:\s*none/);
+  assert.match(cssDeclaration(".rl-dock-wrap.is-dragging-dock .rl-ribbon"), /-webkit-backdrop-filter:\s*none/);
+  assert.match(cssDeclaration(".rl-dropzones"), /contain:\s*strict/);
+  assert.match(cssDeclaration(".rl-dock-tether-line"), /width:\s*1000px/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
-test("magnetic dock: CSS transform interpolation remains active only during normal drag", () => {
+test("magnetic dock: active drag uses direct compositor transforms and restores FLIP settle on drop", () => {
   const harness = makeHarness();
   try {
     startDrag(harness);
     assert.equal(harness.wrap.classList.contains("is-dragging-dock"), true);
-    assert.equal(harness.inner.style.transition, "");
+    assert.equal(harness.inner.style.transition, "none");
 
     harness.pointer("pointerup", 800, 850);
     assert.equal(harness.wrap.classList.contains("is-dragging-dock"), false);
