@@ -1,6 +1,12 @@
 import { el, clear, svgIcon } from "./dom-builder.js";
 import { formatHotkey } from "../core/hotkeys.js";
 import { createMagneticDockController } from "./magnetic-dock.js";
+import { createFrameScheduler } from "../core/raf.js";
+import {
+  resolveDockLayout,
+  getOverflowActivity,
+  computeAnchoredPopoverPosition,
+} from "../core/dock-layout.js";
 import { REPRO_DURATION_PRESETS, supportsTabVideoCapture } from "../core/repro-recorder.js";
 import {
   ZOOM_PRESETS,
@@ -32,15 +38,35 @@ export function createDock(root, { store, t, actions }) {
 
   let vpMenu = null;
   let vpAnchorBtn = null;
+  let moreMenu = null;
+  let moreAnchorBtn = null;
   let hudRefs = null;
   let dockRecTimerEl = null;
   let lastDockRenderKey = "";
+
+  function getViewportWidth() {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    const w = vv && Number.isFinite(vv.width) && vv.width > 0 ? vv.width : window.innerWidth;
+    return Math.max(280, Math.round(w || 1280));
+  }
 
   function closeVpMenu() {
     if (vpMenu) {
       vpMenu.remove();
       vpMenu = null;
     }
+  }
+
+  function closeMoreMenu() {
+    if (moreMenu) {
+      moreMenu.remove();
+      moreMenu = null;
+    }
+  }
+
+  function closeMenus() {
+    closeVpMenu();
+    closeMoreMenu();
   }
 
   const magnetic = createMagneticDockController(root, {
@@ -52,9 +78,10 @@ export function createDock(root, { store, t, actions }) {
     defaultDock: "bottom-center",
     t,
     onDragStart: () => {
-      closeVpMenu();
-      if (store.getState().viewportMenuOpen) {
-        store.setState({ viewportMenuOpen: false });
+      closeMenus();
+      const st = store.getState();
+      if (st.viewportMenuOpen || st.moreMenuOpen) {
+        store.setState({ viewportMenuOpen: false, moreMenuOpen: false });
       }
     },
   });
@@ -202,7 +229,7 @@ export function createDock(root, { store, t, actions }) {
 
     hudRefs = null;
     clear(ribbonSlot);
-    if (state.viewportMenuOpen) return;
+    if (state.viewportMenuOpen || state.moreMenuOpen) return;
 
     let tag = "";
     let hint = "";
@@ -479,17 +506,169 @@ export function createDock(root, { store, t, actions }) {
       ])
     );
 
-    const menuW = Math.min(308, window.innerWidth - 20);
-    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.left + rect.width / 2 - menuW / 2));
-    menu.style.width = `${Math.round(menuW)}px`;
-    menu.style.left = `${Math.round(left)}px`;
+    const vw = getViewportWidth();
+    const dockRect = dockEl.getBoundingClientRect();
+    const useDockAnchor = vw <= 540 && dockRect.width > 0;
+    const pos = computeAnchoredPopoverPosition({
+      anchorRect: useDockAnchor ? dockRect : rect,
+      menuWidth: useDockAnchor ? Math.min(360, Math.max(300, Math.round(dockRect.width))) : 324,
+      viewportWidth: vw,
+      viewportHeight: window.innerHeight || 800,
+      isTop,
+    });
+    menu.style.width = `${pos.width}px`;
+    menu.style.left = `${pos.left}px`;
     if (isTop) {
-      menu.style.top = `${Math.round(rect.bottom + 8)}px`;
+      menu.style.top = `${pos.top}px`;
     } else {
-      menu.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
+      menu.style.bottom = `${pos.bottom}px`;
     }
 
     vpMenu = menu;
+    root.appendChild(menu);
+  }
+
+  function renderMoreMenu(state, layout) {
+    closeMoreMenu();
+    if (!state.moreMenuOpen || !layout?.useOverflowMenu || !moreAnchorBtn || magnetic.isDragging()) {
+      return;
+    }
+    const rect = moreAnchorBtn.getBoundingClientRect();
+    const isTop = state.settings.dock.startsWith("top");
+    const hk = state.settings.hotkeys;
+    const baselineCount = Array.isArray(state.baselines) ? state.baselines.length : 0;
+
+    const menu = el("div", {
+      class: "rl-dock-more-menu",
+      role: "dialog",
+      "aria-label": t("dockMoreToolsTitle", "More Tools"),
+    });
+
+    menu.appendChild(
+      el("div", { class: "rl-more-head" }, [
+        el("span", { class: "rl-env-title", text: t("dockMoreToolsTitle", "More Tools") }),
+        el("button", {
+          class: "rl-icon-btn",
+          type: "button",
+          "aria-label": t("close", "Close"),
+          onClick: () => store.setState({ moreMenuOpen: false }),
+        }, [svgIcon("close", 13)]),
+      ])
+    );
+
+    const grid = el("div", { class: "rl-more-grid" });
+    const makeTile = ({ icon, label, sub, active, passive, badge, onClick, keepOpen = false }) =>
+      el(
+        "button",
+        {
+          class: `rl-more-tile${active ? " is-active" : passive ? " is-passive" : ""}`,
+          type: "button",
+          "aria-pressed": String(Boolean(active || passive)),
+          onClick: () => {
+            if (!keepOpen) store.setState({ moreMenuOpen: false });
+            onClick();
+          },
+        },
+        [
+          el("span", { class: "rl-more-tile-ico" }, [svgIcon(icon, 15)]),
+          el("span", { class: "rl-more-tile-copy" }, [
+            el("span", { class: "rl-more-tile-label", text: label }),
+            sub ? el("span", { class: "rl-more-tile-sub rl-mono", text: sub }) : null,
+          ]),
+          badge ? el("span", { class: "rl-more-tile-badge rl-mono", text: badge }) : null,
+        ]
+      );
+
+    grid.appendChild(
+      makeTile({
+        icon: "group",
+        label: t("modeGroup", "Group"),
+        sub: formatHotkey(hk.group),
+        active: state.mode === "group",
+        onClick: () => actions.toggleMode("group"),
+      })
+    );
+    grid.appendChild(
+      makeTile({
+        icon: "ruler",
+        label: t("ruler", "Ruler"),
+        sub: formatHotkey(hk.ruler),
+        passive: state.rulerOn,
+        onClick: () => actions.toggleRuler(),
+      })
+    );
+    grid.appendChild(
+      makeTile({
+        icon: "audit",
+        label: t("modeAudit", "A11y Audit"),
+        sub: formatHotkey(hk.audit),
+        active: state.mode === "audit",
+        onClick: () => actions.toggleMode("audit"),
+      })
+    );
+    grid.appendChild(
+      makeTile({
+        icon: "layers",
+        label: t("refTitle", "Reference"),
+        sub: formatHotkey(hk.reference || "o"),
+        active: Boolean(state.referenceOpen || state.mode === "reference-snap"),
+        passive: Boolean(!state.referenceOpen && state.referenceActive),
+        onClick: () => actions.toggleReferenceOverlay(),
+      })
+    );
+    if (baselineCount > 0) {
+      grid.appendChild(
+        makeTile({
+          icon: "compare",
+          label: t("diffShort", "Diff"),
+          active: Boolean(state.activeDiffId),
+          badge: String(baselineCount),
+          onClick: () => actions.toggleVisualDiff(),
+        })
+      );
+    }
+    const themeIcon =
+      state.settings.theme === "light" ? "themeLight" : state.settings.theme === "hc" ? "themeHc" : "themeDark";
+    grid.appendChild(
+      makeTile({
+        icon: themeIcon,
+        label: t("theme", "Theme"),
+        sub: themeDisplayName(state.settings.theme),
+        keepOpen: true,
+        onClick: () => actions.cycleTheme(),
+      })
+    );
+    grid.appendChild(
+      makeTile({
+        icon: state.pinsHidden ? "eyeOff" : "eye",
+        label: t("eyeTitle", "Show/hide pins"),
+        sub: formatHotkey(hk.hidePins),
+        passive: state.pinsHidden,
+        onClick: () => actions.togglePinsHidden(),
+      })
+    );
+
+    menu.appendChild(grid);
+
+    const vw = getViewportWidth();
+    const dockRect = dockEl.getBoundingClientRect();
+    const anchor = dockRect.width > 0 ? dockRect : rect;
+    const pos = computeAnchoredPopoverPosition({
+      anchorRect: anchor,
+      menuWidth: dockRect.width > 0 ? Math.min(360, Math.max(296, Math.round(dockRect.width))) : 320,
+      viewportWidth: vw,
+      viewportHeight: window.innerHeight || 800,
+      isTop,
+    });
+    menu.style.width = `${pos.width}px`;
+    menu.style.left = `${pos.left}px`;
+    if (isTop) {
+      menu.style.top = `${pos.top}px`;
+    } else {
+      menu.style.bottom = `${pos.bottom}px`;
+    }
+
+    moreMenu = menu;
     root.appendChild(menu);
   }
 
@@ -513,7 +692,7 @@ export function createDock(root, { store, t, actions }) {
       dockRecTimerEl = null;
       lastDockRenderKey = "";
       wrap.style.display = "none";
-      closeVpMenu();
+      closeMenus();
       clear(puck);
       puck.style.display = "flex";
       puck.setAttribute("title", t("toolbarHiddenTitle", "Show toolbar"));
@@ -529,9 +708,49 @@ export function createDock(root, { store, t, actions }) {
     wrap.style.display = "flex";
     wrap.dataset.dock = settings.dock;
 
+    const envActive = isEnvSimActive(state.envSim);
+    const vpShortTag = state.envSim?.zoom > 1
+      ? `${Math.round(state.envSim.zoom * 100)}%`
+      : state.envSim?.textSpacing
+        ? "1.4.12"
+        : state.envSim?.colorScheme && state.envSim.colorScheme !== "auto"
+          ? state.envSim.colorScheme === "dark" ? t("simSchemeDark", "Dark") : t("simSchemeLight", "Light")
+          : viewportWidth
+            ? `${viewportWidth}`
+            : "";
+
+    const primaryLabels = [
+      t("commentTool", "Comment"),
+      t("adjustTool", "Style"),
+      t("drawTool", "Draw"),
+      t("reproTool", "Repro"),
+    ];
+    const layout = resolveDockLayout({
+      viewportWidth: getViewportWidth(),
+      primaryLabels,
+      hasDiff: baselineCount > 0,
+      vpTag: vpShortTag,
+      isRecording: Boolean(state.reproRecording),
+    });
+
+    wrap.dataset.tier = layout.tier;
+    wrap.dataset.centerMobile = layout.centerHorizontalDock ? "1" : "0";
+    wrap.dataset.compactMobile = layout.compactMobile ? "1" : "0";
+    dockEl.dataset.tier = layout.tier;
+
+    // Auto-close overflow tray if viewport expanded past mobile tier
+    if (!layout.useOverflowMenu && state.moreMenuOpen) {
+      closeMoreMenu();
+      store.setState({ moreMenuOpen: false });
+      return;
+    }
+
     renderRibbon(state);
 
     const dockKey = JSON.stringify([
+      layout.tier,
+      layout.compactMobile,
+      layout.centerHorizontalDock,
       settings.dock,
       settings.theme,
       settings.language,
@@ -545,6 +764,7 @@ export function createDock(root, { store, t, actions }) {
       ledgerOpen,
       viewportWidth,
       state.viewportMenuOpen,
+      state.moreMenuOpen,
       state.reproRecording,
       state.referenceOpen,
       state.referenceActive,
@@ -558,10 +778,13 @@ export function createDock(root, { store, t, actions }) {
       if (state.reproRecording && dockRecTimerEl) {
         dockRecTimerEl.textContent = `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`;
       }
+      if (state.viewportMenuOpen) renderVpMenu(state);
+      if (state.moreMenuOpen) renderMoreMenu(state, layout);
       return;
     }
     lastDockRenderKey = dockKey;
     dockRecTimerEl = null;
+    moreAnchorBtn = null;
     clear(dockEl);
 
     const grip = el(
@@ -593,13 +816,16 @@ export function createDock(root, { store, t, actions }) {
     );
 
     const hk = settings.hotkeys;
-    const recBtnText = el("span", {
-      class: "rl-btn-text",
-      text: state.reproRecording
-        ? `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`
-        : t("reproTool", "Repro"),
-    });
-    if (state.reproRecording) {
+    const showRecText = Boolean(state.reproRecording || layout.showPrimaryLabels);
+    const recBtnText = showRecText
+      ? el("span", {
+          class: "rl-btn-text",
+          text: state.reproRecording
+            ? `${((state.reproElapsedMs || 0) / 1000).toFixed(1)}s`
+            : t("reproTool", "Repro"),
+        })
+      : null;
+    if (state.reproRecording && recBtnText) {
       dockRecTimerEl = recBtnText;
     }
 
@@ -609,24 +835,27 @@ export function createDock(root, { store, t, actions }) {
       [
         toolBtn({
           icon: "comment",
-          label: t("commentTool", "Comment"),
-          kbd: formatHotkey(hk.comment),
+          iconOnly: !layout.showPrimaryLabels,
+          label: layout.showPrimaryLabels ? t("commentTool", "Comment") : "",
+          kbd: layout.showKbd ? formatHotkey(hk.comment) : "",
           active: mode === "comment",
           title: `${t("commentTool", "Comment")} (${formatHotkey(hk.comment)})`,
           onClick: () => actions.toggleMode("comment"),
         }),
         toolBtn({
           icon: "sliders",
-          label: t("adjustTool", "Style"),
-          kbd: formatHotkey(hk.adjust),
+          iconOnly: !layout.showPrimaryLabels,
+          label: layout.showPrimaryLabels ? t("adjustTool", "Style") : "",
+          kbd: layout.showKbd ? formatHotkey(hk.adjust) : "",
           active: mode === "adjust",
           title: `${t("modeAdjust", "Style Workbench")} (${formatHotkey(hk.adjust)})`,
           onClick: () => actions.toggleMode("adjust"),
         }),
         toolBtn({
           icon: "draw",
-          label: t("drawTool", "Draw"),
-          kbd: formatHotkey(hk.draw),
+          iconOnly: !layout.showPrimaryLabels,
+          label: layout.showPrimaryLabels ? t("drawTool", "Draw") : "",
+          kbd: layout.showKbd ? formatHotkey(hk.draw) : "",
           active: mode === "draw",
           title: `${t("modeDraw", "Draw Studio")} (${formatHotkey(hk.draw)})`,
           onClick: () => actions.toggleMode("draw"),
@@ -634,7 +863,7 @@ export function createDock(root, { store, t, actions }) {
         el(
           "button",
           {
-            class: `rl-tool-btn rl-rec-btn${state.reproRecording ? " is-recording" : mode === "repro-pick" ? " is-active" : ""}`,
+            class: `rl-tool-btn rl-rec-btn${!showRecText ? " is-icon" : ""}${state.reproRecording ? " is-recording" : mode === "repro-pick" ? " is-active" : ""}`,
             type: "button",
             title: state.reproRecording
               ? `${t("reproStopAttach", "Stop & Attach")} (${formatHotkey(hk.repro || "b")})`
@@ -656,47 +885,13 @@ export function createDock(root, { store, t, actions }) {
               ? el("span", { class: "rl-rec-dot" })
               : svgIcon("record", 15),
             recBtnText,
-            !state.reproRecording
+            !state.reproRecording && layout.showKbd
               ? el("span", { class: "rl-kbd", text: formatHotkey(hk.repro || "b") })
               : null,
           ]
         ),
       ]
     );
-
-    const groupBtn = toolBtn({
-      icon: "group",
-      iconOnly: true,
-      active: mode === "group",
-      title: `${t("toolGroup", "Multi-element group")} (${formatHotkey(hk.group)})`,
-      onClick: () => actions.toggleMode("group"),
-    });
-    const rulerBtn = toolBtn({
-      icon: "ruler",
-      iconOnly: true,
-      passive: rulerOn,
-      title: `${t("toolRuler", "Optical Box-Model Ruler")} (${formatHotkey(hk.ruler)})`,
-      onClick: () => actions.toggleRuler(),
-    });
-    const auditBtn = toolBtn({
-      icon: "audit",
-      iconOnly: true,
-      active: mode === "audit",
-      title: `${t("toolAudit", "Page A11y & Overflow Audit")} (${formatHotkey(hk.audit)})`,
-      onClick: () => actions.toggleMode("audit"),
-    });
-
-    const refBtn = toolBtn({
-      icon: "layers",
-      iconOnly: true,
-      active: Boolean(state.referenceOpen || mode === "reference-snap"),
-      passive: Boolean(!state.referenceOpen && state.referenceActive),
-      title: `${t("toolReference", "Figma / Reference Overlay (Onion-Skin)")} (${formatHotkey(hk.reference || "o")})`,
-      onClick: () => actions.toggleReferenceOverlay(),
-    });
-    if (state.referenceActive) {
-      refBtn.classList.add("has-ref-active");
-    }
 
     const ledgerBtn = el(
       "button",
@@ -711,60 +906,17 @@ export function createDock(root, { store, t, actions }) {
       [svgIcon("ledger", 15), el("span", { class: "rl-count", text: String(openCount) })]
     );
 
-    const diffBtn =
-      baselineCount > 0
-        ? el(
-            "button",
-            {
-              class: `rl-tool-btn has-count has-diff-ready${activeDiffId ? " is-active" : ""}`,
-              type: "button",
-              title: t("toolVisualDiff", "Before / After Visual Diff ({n} baseline)", { n: baselineCount }),
-              "aria-label": t("toolVisualDiff", "Before / After Visual Diff ({n} baseline)", { n: baselineCount }),
-              "aria-pressed": String(Boolean(activeDiffId)),
-              onClick: () => actions.toggleVisualDiff(),
-            },
-            [svgIcon("compare", 15), el("span", { class: "rl-count is-diff", text: String(baselineCount) })]
-          )
-        : null;
-
-    const envActive = isEnvSimActive(state.envSim);
-    const vpShortTag = state.envSim?.zoom > 1
-      ? `${Math.round(state.envSim.zoom * 100)}%`
-      : state.envSim?.textSpacing
-        ? "1.4.12"
-        : state.envSim?.colorScheme && state.envSim.colorScheme !== "auto"
-          ? state.envSim.colorScheme === "dark" ? t("simSchemeDark", "Dark") : t("simSchemeLight", "Light")
-          : viewportWidth
-            ? `${viewportWidth}`
-            : "";
-
     vpAnchorBtn = toolBtn({
       icon: "viewport",
-      iconOnly: !vpShortTag,
-      label: vpShortTag,
+      iconOnly: !layout.showVpTagText,
+      label: layout.showVpTagText ? vpShortTag : "",
       passive: Boolean(viewportWidth || envActive || state.viewportMenuOpen),
       title: `${t("simStudioTitle", "States & WCAG Simulator")} (${formatHotkey(hk.states || "s")})`,
       onClick: () => actions.toggleEnvMenu(),
     });
-
-    const themeIcon =
-      settings.theme === "light" ? "themeLight" : settings.theme === "hc" ? "themeHc" : "themeDark";
-    const themeBtn = toolBtn({
-      icon: themeIcon,
-      iconOnly: true,
-      title: t("toolThemeCycle", "Theme: {theme} (click to cycle)", {
-        theme: themeDisplayName(settings.theme),
-      }),
-      onClick: () => actions.cycleTheme(),
-    });
-
-    const hideBtn = toolBtn({
-      icon: pinsHidden ? "eyeOff" : "eye",
-      iconOnly: true,
-      passive: pinsHidden,
-      title: `${t("eyeTitle", "Show/hide pins")} (${formatHotkey(hk.hidePins)})`,
-      onClick: () => actions.togglePinsHidden(),
-    });
+    if (!layout.showVpTagText && (viewportWidth || envActive)) {
+      vpAnchorBtn.appendChild(el("span", { class: "rl-tool-dot", "aria-hidden": "true" }));
+    }
 
     const minBtn = toolBtn({
       icon: "minimize",
@@ -773,23 +925,129 @@ export function createDock(root, { store, t, actions }) {
       onClick: () => actions.setMinimized(true),
     });
 
-    dockEl.appendChild(grip);
+    if (layout.showGrip) {
+      dockEl.appendChild(grip);
+    }
     dockEl.appendChild(brand);
     dockEl.appendChild(primaryTrack);
-    dockEl.appendChild(el("span", { class: "rl-divider" }));
-    dockEl.appendChild(groupBtn);
-    dockEl.appendChild(rulerBtn);
-    dockEl.appendChild(auditBtn);
-    dockEl.appendChild(refBtn);
-    dockEl.appendChild(ledgerBtn);
-    if (diffBtn) dockEl.appendChild(diffBtn);
-    dockEl.appendChild(el("span", { class: "rl-divider" }));
-    dockEl.appendChild(vpAnchorBtn);
-    dockEl.appendChild(themeBtn);
-    dockEl.appendChild(hideBtn);
-    dockEl.appendChild(minBtn);
+
+    if (!layout.useOverflowMenu) {
+      const groupBtn = toolBtn({
+        icon: "group",
+        iconOnly: true,
+        active: mode === "group",
+        title: `${t("toolGroup", "Multi-element group")} (${formatHotkey(hk.group)})`,
+        onClick: () => actions.toggleMode("group"),
+      });
+      const rulerBtn = toolBtn({
+        icon: "ruler",
+        iconOnly: true,
+        passive: rulerOn,
+        title: `${t("toolRuler", "Optical Box-Model Ruler")} (${formatHotkey(hk.ruler)})`,
+        onClick: () => actions.toggleRuler(),
+      });
+      const auditBtn = toolBtn({
+        icon: "audit",
+        iconOnly: true,
+        active: mode === "audit",
+        title: `${t("toolAudit", "Page A11y & Overflow Audit")} (${formatHotkey(hk.audit)})`,
+        onClick: () => actions.toggleMode("audit"),
+      });
+      const refBtn = toolBtn({
+        icon: "layers",
+        iconOnly: true,
+        active: Boolean(state.referenceOpen || mode === "reference-snap"),
+        passive: Boolean(!state.referenceOpen && state.referenceActive),
+        title: `${t("toolReference", "Figma / Reference Overlay (Onion-Skin)")} (${formatHotkey(hk.reference || "o")})`,
+        onClick: () => actions.toggleReferenceOverlay(),
+      });
+      if (state.referenceActive) {
+        refBtn.classList.add("has-ref-active");
+      }
+      const diffBtn =
+        baselineCount > 0
+          ? el(
+              "button",
+              {
+                class: `rl-tool-btn has-count has-diff-ready${activeDiffId ? " is-active" : ""}`,
+                type: "button",
+                title: t("toolVisualDiff", "Before / After Visual Diff ({n} baseline)", { n: baselineCount }),
+                "aria-label": t("toolVisualDiff", "Before / After Visual Diff ({n} baseline)", { n: baselineCount }),
+                "aria-pressed": String(Boolean(activeDiffId)),
+                onClick: () => actions.toggleVisualDiff(),
+              },
+              [svgIcon("compare", 15), el("span", { class: "rl-count is-diff", text: String(baselineCount) })]
+            )
+          : null;
+      const themeIcon =
+        settings.theme === "light" ? "themeLight" : settings.theme === "hc" ? "themeHc" : "themeDark";
+      const themeBtn = toolBtn({
+        icon: themeIcon,
+        iconOnly: true,
+        title: t("toolThemeCycle", "Theme: {theme} (click to cycle)", {
+          theme: themeDisplayName(settings.theme),
+        }),
+        onClick: () => actions.cycleTheme(),
+      });
+      const hideBtn = toolBtn({
+        icon: pinsHidden ? "eyeOff" : "eye",
+        iconOnly: true,
+        passive: pinsHidden,
+        title: `${t("eyeTitle", "Show/hide pins")} (${formatHotkey(hk.hidePins)})`,
+        onClick: () => actions.togglePinsHidden(),
+      });
+
+      dockEl.appendChild(el("span", { class: "rl-divider" }));
+      dockEl.appendChild(groupBtn);
+      dockEl.appendChild(rulerBtn);
+      dockEl.appendChild(auditBtn);
+      dockEl.appendChild(refBtn);
+      dockEl.appendChild(ledgerBtn);
+      if (diffBtn) dockEl.appendChild(diffBtn);
+      dockEl.appendChild(el("span", { class: "rl-divider" }));
+      dockEl.appendChild(vpAnchorBtn);
+      dockEl.appendChild(themeBtn);
+      dockEl.appendChild(hideBtn);
+      dockEl.appendChild(minBtn);
+    } else {
+      const overflowAct = getOverflowActivity({
+        mode,
+        rulerOn,
+        referenceOpen: state.referenceOpen,
+        referenceActive: state.referenceActive,
+        pinsHidden,
+        activeDiffId,
+        baselineCount,
+      });
+      moreAnchorBtn = el(
+        "button",
+        {
+          class: `rl-tool-btn is-icon rl-more-btn${state.moreMenuOpen || overflowAct.hasActiveTool ? " is-passive" : ""}`,
+          type: "button",
+          title: t("dockMoreToolsTitle", "More Tools"),
+          "aria-label": t("dockMoreToolsTitle", "More Tools"),
+          "aria-expanded": String(Boolean(state.moreMenuOpen)),
+          onClick: () => actions.toggleMoreMenu(),
+        },
+        [
+          svgIcon("more", 15),
+          overflowAct.hasActiveTool || overflowAct.hasPendingDiff
+            ? el("span", {
+                class: `rl-tool-dot${!overflowAct.hasActiveTool && overflowAct.hasPendingDiff ? " is-diff" : ""}`,
+                "aria-hidden": "true",
+              })
+            : null,
+        ]
+      );
+
+      dockEl.appendChild(ledgerBtn);
+      dockEl.appendChild(vpAnchorBtn);
+      dockEl.appendChild(moreAnchorBtn);
+      dockEl.appendChild(minBtn);
+    }
 
     renderVpMenu(state);
+    renderMoreMenu(state, layout);
   }
 
   function toolBtn({ icon, label, kbd, iconOnly, active, passive, title, onClick }) {
@@ -816,18 +1074,32 @@ export function createDock(root, { store, t, actions }) {
     );
   }
 
+  const resizeScheduler = createFrameScheduler(() => {
+    render();
+  });
+  const onViewportResize = () => resizeScheduler.schedule();
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", onViewportResize, { passive: true });
+    window.visualViewport?.addEventListener?.("resize", onViewportResize, { passive: true });
+  }
+
   const unsub = store.subscribe(render);
   render();
 
   return {
     render,
-    closeVpMenu,
+    closeVpMenu: closeMenus,
     animateDockTo: (target) => magnetic.animateDockTo(target),
     isDragging: () => magnetic.isDragging(),
     destroy() {
+      resizeScheduler.cancel();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onViewportResize);
+        window.visualViewport?.removeEventListener?.("resize", onViewportResize);
+      }
       magnetic.destroy();
       unsub();
-      closeVpMenu();
+      closeMenus();
       wrap.remove();
       puck.remove();
     },

@@ -699,5 +699,6 @@
   "simOpenAudit": "Аудит A11y",
   "simResetToast": "Симуляции состояний сброшены",
   "simPinContextLabel": "Симуляция",
-  "auditCheckClipping": "Обрезка текста (WCAG 1.4.4 / 1.4.12)"
+  "auditCheckClipping": "Обрезка текста (WCAG 1.4.4 / 1.4.12)",
+  "dockMoreToolsTitle": "Ещё инструменты"
 }

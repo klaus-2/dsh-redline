@@ -699,5 +699,6 @@
   "simOpenAudit": "A11y 監査",
   "simResetToast": "状態シミュレーションをリセットしました",
   "simPinContextLabel": "シミュレート状態",
-  "auditCheckClipping": "テキスト切れ (WCAG 1.4.4 / 1.4.12)"
+  "auditCheckClipping": "テキスト切れ (WCAG 1.4.4 / 1.4.12)",
+  "dockMoreToolsTitle": "その他のツール"
 }

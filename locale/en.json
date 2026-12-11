@@ -699,5 +699,6 @@
   "simOpenAudit": "A11y Audit",
   "simResetToast": "Page state simulations reset",
   "simPinContextLabel": "Simulated State",
-  "auditCheckClipping": "Text clipped (WCAG 1.4.4 / 1.4.12)"
+  "auditCheckClipping": "Text clipped (WCAG 1.4.4 / 1.4.12)",
+  "dockMoreToolsTitle": "More Tools"
 }

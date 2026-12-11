@@ -21,6 +21,7 @@ const MODULES = [
   "core/baseline-diff.js",
   "core/reference-overlay.js",
   "core/store.js",
+  "core/dock-layout.js",
   "core/hyperframes.js",
   "core/raf.js",
   "ui/icons.js",

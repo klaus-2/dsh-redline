@@ -154,6 +154,7 @@ export function createStore(initial = {}) {
     ledgerOpen: false,
     ledgerFilter: "all", // all | open | resolved
     viewportMenuOpen: false,
+    moreMenuOpen: false,
     viewportWidth: null,
     spotlightPinId: null,
     selectedPinId: null,
@@ -294,9 +295,10 @@ export function createStore(initial = {}) {
         spotlightPinId: null,
         activeDiffId: null,
         viewportMenuOpen: false,
+        moreMenuOpen: false,
         groupSelection: [],
       };
-      emit(["mode", "selectedPinId", "spotlightPinId", "activeDiffId", "viewportMenuOpen", "groupSelection"]);
+      emit(["mode", "selectedPinId", "spotlightPinId", "activeDiffId", "viewportMenuOpen", "moreMenuOpen", "groupSelection"]);
     },
   };
 }

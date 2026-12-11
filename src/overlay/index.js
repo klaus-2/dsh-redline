@@ -466,6 +466,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         spotlightPinId: null,
         activeDiffId: null,
         viewportMenuOpen: false,
+        moreMenuOpen: false,
         ledgerOpen: mode === "audit" ? false : store.getState().ledgerOpen,
         groupSelection: [],
       });
@@ -490,6 +491,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         spotlightPinId: null,
         activeDiffId: null,
         viewportMenuOpen: false,
+        moreMenuOpen: false,
         groupSelection: [],
         pendingRepro: null,
       });
@@ -520,6 +522,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         spotlightPinId: null,
         activeDiffId: null,
         viewportMenuOpen: false,
+        moreMenuOpen: false,
         ledgerOpen: false,
         pendingRepro: null,
         reproRecording: true,
@@ -667,7 +670,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         visualDiff.close();
         reticle.hide();
       }
-      store.setState({ minimized: Boolean(val), viewportMenuOpen: false, activeDiffId: val ? null : store.getState().activeDiffId });
+      store.setState({
+        minimized: Boolean(val),
+        viewportMenuOpen: false,
+        moreMenuOpen: false,
+        activeDiffId: val ? null : store.getState().activeDiffId,
+      });
     },
     setDock(dock) {
       persistSettings({ dock });
@@ -680,8 +688,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     },
     toggleEnvMenu() {
       const next = !store.getState().viewportMenuOpen;
-      store.setState({ viewportMenuOpen: next });
+      store.setState({ viewportMenuOpen: next, moreMenuOpen: false });
       if (next) scheduleReflowScan();
+    },
+    toggleMoreMenu() {
+      const next = !store.getState().moreMenuOpen;
+      store.setState({ moreMenuOpen: next, viewportMenuOpen: false });
     },
     updateEnvSim(patch) {
       applyEnvSim(patch);
@@ -1055,8 +1067,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     if (isOverlaySuspended(state) || state.mode === "draw" || visualDiff.isOpen()) return;
     if (isOverlayNode(ev.target)) return;
 
-    if (state.viewportMenuOpen) {
-      store.setState({ viewportMenuOpen: false });
+    if (state.viewportMenuOpen || state.moreMenuOpen) {
+      store.setState({ viewportMenuOpen: false, moreMenuOpen: false });
     }
 
     if (state.mode === "reference-snap") {
@@ -1141,7 +1153,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         visualDiff.isOpen() ||
         state.mode !== "idle" ||
         state.rulerOn ||
-        state.viewportMenuOpen
+        state.viewportMenuOpen ||
+        state.moreMenuOpen
       ) {
         ev.preventDefault();
         actions.exitMode();

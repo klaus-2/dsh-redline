@@ -699,5 +699,6 @@
   "simOpenAudit": "Audit A11y",
   "simResetToast": "Simulations d’état réinitialisées",
   "simPinContextLabel": "État Simulé",
-  "auditCheckClipping": "Texte tronqué (WCAG 1.4.4 / 1.4.12)"
+  "auditCheckClipping": "Texte tronqué (WCAG 1.4.4 / 1.4.12)",
+  "dockMoreToolsTitle": "Plus d’outils"
 }

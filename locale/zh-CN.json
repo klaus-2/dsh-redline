@@ -699,5 +699,6 @@
   "simOpenAudit": "无障碍审计",
   "simResetToast": "已重置页面状态模拟",
   "simPinContextLabel": "模拟状态",
-  "auditCheckClipping": "文本被截断 (WCAG 1.4.4 / 1.4.12)"
+  "auditCheckClipping": "文本被截断 (WCAG 1.4.4 / 1.4.12)",
+  "dockMoreToolsTitle": "更多工具"
 }

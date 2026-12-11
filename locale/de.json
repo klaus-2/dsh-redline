@@ -699,5 +699,6 @@
   "simOpenAudit": "A11y-Audit",
   "simResetToast": "Zustandssimulationen zurückgesetzt",
   "simPinContextLabel": "Simulierter Zustand",
-  "auditCheckClipping": "Text abgeschnitten (WCAG 1.4.4 / 1.4.12)"
+  "auditCheckClipping": "Text abgeschnitten (WCAG 1.4.4 / 1.4.12)",
+  "dockMoreToolsTitle": "Weitere Werkzeuge"
 }
