@@ -511,135 +511,35 @@ export async function captureElementCrop(elOrElements, options = {}) {
   }
 }
 
-function isStickyOrFixedElement(el) {
-  if (!el || typeof globalThis.window === "undefined" || typeof window.getComputedStyle !== "function") return false;
-  let cur = el;
-  let guard = 0;
-  while (cur && cur !== document.documentElement && guard < 25) {
-    let pos = "";
-    try {
-      pos = window.getComputedStyle(cur)?.position || "";
-    } catch {
-      pos = "";
-    }
-    if (pos === "fixed" || pos === "sticky") return true;
-    cur = cur.parentElement;
-    guard += 1;
-  }
-  return false;
+export function isDrawAnnotation(pin) {
+  if (!pin || typeof pin !== "object") return false;
+  return pin.kind === "draw" || pin.selector === "canvas:drawing" || pin.tag === "canvas";
 }
 
-export async function captureElementAndViewport(elOrElements, options = {}) {
-  if (!elOrElements || typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") {
-    return { pinShot: null, viewportShot: null };
-  }
-  const preset = capturePresetOf(options.preset || "balanced");
-  const apiBase = options.apiBase || "";
-  const padding = Number.isFinite(options.padding) ? Math.max(0, Math.min(240, Math.round(options.padding))) : 72;
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
-
-  const rawRect = computeElementGroupRect(elOrElements);
-  if (!rawRect) {
-    const vp = await captureViewportShot(options);
-    return { pinShot: null, viewportShot: vp };
-  }
-
-  const vw = window.innerWidth || 1280;
-  const vh = window.innerHeight || 800;
-  const scrollX = window.scrollX || 0;
-  const scrollY = window.scrollY || 0;
-  const primary = Array.isArray(elOrElements) ? elOrElements[0] : elOrElements;
-  const pinnedWhileScrolled = (scrollX > 0 || scrollY > 0) && isStickyOrFixedElement(primary);
-  const visibleInViewport =
-    rawRect.right > 0 && rawRect.left < vw && rawRect.bottom > 0 && rawRect.top < vh;
-
-  if (!pinnedWhileScrolled && visibleInViewport && !options.matchBaseline) {
-    const h2c = await loadHtml2Canvas(apiBase);
-    if (!h2c) return { pinShot: null, viewportShot: null };
-    const rootTarget = document.documentElement || document.body;
-    const renderTask = h2c(rootTarget, {
-      x: scrollX,
-      y: scrollY,
-      width: vw,
-      height: vh,
-      windowWidth: vw,
-      windowHeight: vh,
-      scrollX: 0,
-      scrollY: 0,
-      scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
-      useCORS: true,
-      allowTaint: false,
-      logging: false,
-      backgroundColor: resolvePageBackgroundColor(),
-      onclone: sanitizeClonedDocumentForHtml2Canvas,
-      ignoreElements: (node) => isOverlayNode(node),
-    });
-
-    const outcome = await runRenderTask(renderTask, timeoutMs);
-    if (outcome.status === "ok" && outcome.value) {
-      try {
-        const vpCanvas = outcome.value;
-        const scaleX = vpCanvas.width / Math.max(1, vw);
-        const scaleY = vpCanvas.height / Math.max(1, vh);
-
-        const cropLeft = Math.max(0, Math.floor(rawRect.left - padding));
-        const cropTop = Math.max(0, Math.floor(rawRect.top - padding));
-        const cropRight = Math.min(vw, Math.ceil(rawRect.right + padding));
-        const cropBottom = Math.min(vh, Math.ceil(rawRect.bottom + padding));
-        const cropW = Math.max(24, cropRight - cropLeft);
-        const cropH = Math.max(24, cropBottom - cropTop);
-
-        const sx = Math.max(0, Math.floor(cropLeft * scaleX));
-        const sy = Math.max(0, Math.floor(cropTop * scaleY));
-        const sw = Math.max(1, Math.min(vpCanvas.width - sx, Math.ceil(cropW * scaleX)));
-        const sh = Math.max(1, Math.min(vpCanvas.height - sy, Math.ceil(cropH * scaleY)));
-
-        const cropCanvas = document.createElement("canvas");
-        cropCanvas.width = sw;
-        cropCanvas.height = sh;
-        const cctx = cropCanvas.getContext("2d");
-        let pinShot = null;
-        if (cctx) {
-          cctx.drawImage(vpCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-          const rawCrop = cropCanvas.toDataURL("image/jpeg", preset.quality);
-          const dataUrl = await shrinkShot(rawCrop, preset.maxEdge, preset.quality);
-          const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
-          pinShot = {
-            dataUrl,
-            thumbUrl,
-            width: cropW,
-            height: cropH,
-            offsetX: Math.round(rawRect.left - cropLeft),
-            offsetY: Math.round(rawRect.top - cropTop),
-            elWidth: Math.max(1, Math.round(rawRect.width)),
-            elHeight: Math.max(1, Math.round(rawRect.height)),
-            padding,
-            viewportRect: {
-              x: Math.round(rawRect.left),
-              y: Math.round(rawRect.top),
-              w: Math.max(1, Math.round(rawRect.width)),
-              h: Math.max(1, Math.round(rawRect.height)),
-              padding,
-            },
-          };
-        }
-
-        const rawVp = vpCanvas.toDataURL("image/jpeg", preset.quality);
-        const vpDataUrl = await shrinkShot(rawVp, preset.maxEdge, preset.quality);
-        const vpThumbUrl = await shrinkShot(vpDataUrl, SHOT_THUMB_EDGE, 0.78);
-        return {
-          pinShot,
-          viewportShot: { dataUrl: vpDataUrl, thumbUrl: vpThumbUrl, width: vw, height: vh },
-        };
-      } catch {
-        // Fall through to dedicated element crop
-      }
+export function resolveViewportShotForPins(pins, { shotsEnabled = true, explicitViewportShot = null } = {}) {
+  if (!shotsEnabled || !Array.isArray(pins) || pins.length === 0) return null;
+  let hasDraw = false;
+  let latestDrawShot = null;
+  for (let i = pins.length - 1; i >= 0; i -= 1) {
+    const pin = pins[i];
+    if (!isDrawAnnotation(pin)) continue;
+    hasDraw = true;
+    const candidate =
+      typeof pin.screenshot === "string" && pin.screenshot !== ""
+        ? pin.screenshot
+        : typeof pin.shot === "string" && pin.shot !== ""
+          ? pin.shot
+          : null;
+    if (candidate) {
+      latestDrawShot = candidate;
+      break;
     }
   }
-
-  const pinShot = await captureElementCrop(elOrElements, options);
-  const viewportShot = await captureViewportShot(options);
-  return { pinShot, viewportShot };
+  if (!hasDraw) return null;
+  if (typeof explicitViewportShot === "string" && explicitViewportShot !== "") {
+    return explicitViewportShot;
+  }
+  return latestDrawShot;
 }
 
 export async function captureViewportShot(options = {}) {

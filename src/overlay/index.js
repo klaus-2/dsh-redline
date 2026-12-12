@@ -3,13 +3,12 @@ import { inspectElementSource } from "./core/component-source.js";
 import { hotkeyMatches, isEditableEventTarget } from "./core/hotkeys.js";
 import { createTranslator, resolveUiLanguage } from "./core/i18n.js";
 import {
-  captureElementAndViewport,
   captureElementCrop,
-  captureViewportShot,
   captureViewportWithSketch,
   computeElementGroupRect,
   pickPointAt,
   releasePinShots,
+  resolveViewportShotForPins,
 } from "./core/capture.js";
 import { createBaselineStore, pageKeyOf, findBaselineForPin } from "./core/baseline-diff.js";
 import { applyAuditFixLive } from "./core/color-a11y.js";
@@ -146,8 +145,6 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     });
   }
 
-  let lastViewportShot = null;
-
   function getCaptureOptions(overrides = {}) {
     const st = store.getState().settings;
     const timeoutSec = Number.isFinite(Number(st.captureTimeout)) ? Number(st.captureTimeout) : 12;
@@ -181,10 +178,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     };
   }
 
-  function persistAnnotations(pinsOverride, { cleared = false, viewportShot } = {}) {
+  function persistAnnotations(pinsOverride, { cleared = false, viewportShot = null } = {}) {
     const pins = pinsOverride || store.getState().pins;
     const shotsEnabled = store.getState().settings.screenshot !== false;
-    const activeViewportShot = shotsEnabled ? (viewportShot ?? lastViewportShot ?? null) : null;
+    const activeViewportShot = resolveViewportShotForPins(pins, {
+      shotsEnabled,
+      explicitViewportShot: viewportShot,
+    });
     const payload = {
       pageUrl: cfg.pageUrl || window.location.href,
       pageTitle: typeof document.title === "string" ? document.title : "",
@@ -351,14 +351,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
 
     let capturedShot = null;
     if (shotsEnabled && pin.kind !== "draw" && captureTargets.length > 0) {
-      const bundle = await captureElementAndViewport(captureTargets, capOpts).catch(() => ({
-        pinShot: null,
-        viewportShot: null,
-      }));
-      capturedShot = bundle.pinShot;
-      if (bundle.viewportShot && bundle.viewportShot.dataUrl) {
-        lastViewportShot = bundle.viewportShot.dataUrl;
-      }
+      capturedShot = await captureElementCrop(captureTargets, capOpts).catch(() => null);
       if (capturedShot && capturedShot.dataUrl) {
         const hasBaselineBefore = Boolean(draft.baselineShot && draft.baselineShot.dataUrl);
         const shotPatch = hasBaselineBefore
@@ -384,15 +377,6 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
           rect: draft.baselineShot.viewportRect || pinRect,
         });
       }
-    } else if (shotsEnabled) {
-      if (pin.kind === "draw" && initialDrawShot) {
-        lastViewportShot = initialDrawShot;
-      } else {
-        const vpShot = await captureViewportShot(capOpts).catch(() => null);
-        if (vpShot && vpShot.dataUrl) {
-          lastViewportShot = vpShot.dataUrl;
-        }
-      }
     }
 
     const baselineShot = draft.baselineShot || capturedShot;
@@ -400,7 +384,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       void saveBaselineSnapshot(draft.target, pin, baselineShot);
     }
 
-    await persistAnnotations(undefined, { viewportShot: lastViewportShot });
+    await persistAnnotations(undefined, {
+      viewportShot: pin.kind === "draw" && initialDrawShot ? initialDrawShot : null,
+    });
     return store.getState().pins.find((p) => p.id === id) || pin;
   }
 
