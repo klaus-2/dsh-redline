@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { createServer, request as httpRequest } from "node:http";
-import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer } from "./lib/index.js";
+import { createFileAssetCache, resolveDevMode, sendCachedAsset } from "./lib/asset-cache.js";
 import {
   contentTypeFor,
   isSameOriginAsHost,
@@ -56,17 +56,25 @@ function forwardToRedline(req, res, redlinePort) {
     async (upstreamRes) => {
       try {
         const body = await readBody(upstreamRes);
+        const statusCode = upstreamRes.statusCode ?? 502;
         const contentType = String(upstreamRes.headers["content-type"] ?? "");
         const outHeaders = { ...upstreamRes.headers };
         delete outHeaders["transfer-encoding"];
-        delete outHeaders["content-length"];
 
+        if (statusCode === 304 || req.method === "HEAD") {
+          if (statusCode === 304) delete outHeaders["content-length"];
+          res.writeHead(statusCode, outHeaders);
+          res.end();
+          return;
+        }
+
+        delete outHeaders["content-length"];
         let payload = body;
         if (shouldRewriteHtml && /text\/html/i.test(contentType)) {
           payload = Buffer.from(rewriteProxiedApiBase(body.toString("utf8"), redlinePort), "utf8");
         }
         outHeaders["content-length"] = String(payload.length);
-        res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+        res.writeHead(statusCode, outHeaders);
         res.end(payload);
       } catch (error) {
         if (!res.headersSent) {
@@ -96,9 +104,18 @@ export async function createDevServer(options = {}) {
       ? Number(process.env.DSH_REDLINE_PORT)
       : undefined;
 
-  const redlineServer = await startServer(
-    Number.isInteger(redlinePortOpt) ? { port: redlinePortOpt } : {}
-  );
+  const devMode = resolveDevMode(typeof options.dev === "boolean" ? options.dev : true, {
+    moduleUrl: import.meta.url
+  });
+  const staticCache = createFileAssetCache({
+    dev: devMode,
+    maxEntries: 64
+  });
+
+  const redlineServer = await startServer({
+    ...(Number.isInteger(redlinePortOpt) ? { port: redlinePortOpt } : {}),
+    dev: devMode
+  });
 
   let lastDemoCheckoutAt = 0;
 
@@ -153,29 +170,20 @@ export async function createDevServer(options = {}) {
       if (req.method === "GET" || req.method === "HEAD") {
         if (pathname === "/demo/client.js") {
           const clientPath = path.join(ROOT_DIR, "lib", "client.js");
-          const data = await readFile(clientPath);
-          res.writeHead(200, {
-            "content-type": "text/javascript; charset=utf-8",
-            "content-length": String(data.length),
-            "cache-control": "no-store"
+          const entry = await staticCache.get(clientPath);
+          sendCachedAsset(req, res, entry, {
+            contentType: "text/javascript; charset=utf-8"
           });
-          res.end(req.method === "HEAD" ? undefined : data);
           return;
         }
         const filePath = resolveStaticPath(pathname, DOCS_DIR);
         if (filePath !== null) {
           try {
-            const info = await stat(filePath);
-            if (info.isFile()) {
-              const data = await readFile(filePath);
-              res.writeHead(200, {
-                "content-type": contentTypeFor(filePath),
-                "content-length": String(data.length),
-                "cache-control": "no-store"
-              });
-              res.end(req.method === "HEAD" ? undefined : data);
-              return;
-            }
+            const entry = await staticCache.get(filePath);
+            sendCachedAsset(req, res, entry, {
+              contentType: contentTypeFor(filePath)
+            });
+            return;
           } catch {
             // File not found under docs/; fall through to session proxy or 404
           }
@@ -213,7 +221,10 @@ export async function createDevServer(options = {}) {
     redlineServer,
     port: actualPort,
     redlinePort: redlineServer.port,
+    devMode,
+    staticCache,
     async close() {
+      staticCache.clear();
       await new Promise((resolve) => server.close(resolve));
       await new Promise((resolve) => redlineServer.close(resolve));
     }
