@@ -4,7 +4,6 @@ import { inspectElementSource, frameworkDisplayName, hasSourceInfo } from "../co
 import { placePopover, roundPx } from "../core/geometry.js";
 import { buildCssPatch } from "../core/css-engine.js";
 import { auditElement, imageFormatHint, imageScaleNote } from "../core/color-a11y.js";
-import { buildReproCard } from "./repro-card.js";
 import { formatReferenceDeltaSummary } from "../core/reference-overlay.js";
 import { formatSimStateSummary } from "../core/state-simulator.js";
 
@@ -295,9 +294,11 @@ export function createPinInspector(root, { store, t, actions }) {
         );
       }
 
-      // Micro-Repro Bug Trace / Clip Card
-      if (latest.repro) {
-        const reproCard = buildReproCard(latest.repro, {
+      // Micro-Repro Bug Trace / Clip Card (lazy-loaded on demand)
+      if (latest.repro && typeof actions.mountReproCard === "function") {
+        const reproSlot = el("div", { class: "rl-repro-slot" });
+        body.appendChild(reproSlot);
+        actions.mountReproCard(reproSlot, latest.repro, {
           t,
           compact: false,
           onCopy: () => actions.toast(t("reproCopied", "Micro-repro timeline copied")),
@@ -315,7 +316,6 @@ export function createPinInspector(root, { store, t, actions }) {
           },
           onClearHighlight: () => actions.clearHighlight(),
         });
-        if (reproCard) body.appendChild(reproCard);
       }
 
       // CSS Diff Table + Copy CSS / Copy Selector

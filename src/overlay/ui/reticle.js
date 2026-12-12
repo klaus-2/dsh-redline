@@ -9,7 +9,13 @@ import {
   gapBandsFor,
   measureBetween,
 } from "../core/geometry.js";
-import { computeGridTrackOverlay, computeFlexOverlay } from "../core/workbench-engine.js";
+function getWorkbenchAnalyzers() {
+  const rt = globalThis.__LR_RUNTIME__;
+  if (rt && typeof rt.hasModule === "function" && rt.hasModule("core/workbench-engine.js")) {
+    return rt.req("core/workbench-engine.js");
+  }
+  return null;
+}
 import {
   createLayoutCache,
   createReadWriteBatcher,
@@ -184,8 +190,11 @@ export function createReticle(root) {
     const summaryTop = rect.top > 28 ? Math.round(rect.top - 24) : Math.round(rect.top + 4);
     const summaryLeft = Math.max(8, Math.min(measured.viewport.width - 260, Math.round(rect.left)));
 
+    const wb = getWorkbenchAnalyzers();
+    if (!wb) return null;
+
     if (isGrid) {
-      const data = computeGridTrackOverlay(rect, styles);
+      const data = wb.computeGridTrackOverlay(rect, styles);
       if (!data) return null;
       return { kind: "grid", rect, data, summaryLeft, summaryTop };
     }
@@ -198,7 +207,7 @@ export function createReticle(root) {
         childRects.push(ch.getBoundingClientRect());
       }
     }
-    const data = computeFlexOverlay(rect, childRects, styles);
+    const data = wb.computeFlexOverlay(rect, childRects, styles);
     if (!data) return null;
     return { kind: "flex", rect, data, summaryLeft, summaryTop };
   }

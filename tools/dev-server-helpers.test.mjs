@@ -89,6 +89,21 @@ test("createDevServer serves demo page, health, overlay, and enforces bridge ori
     assert.ok(proxiedHtml.includes("/.lr/overlay.js"));
     assert.ok(proxiedHtml.includes("/.lr/bridge.js"));
     assert.ok(proxiedHtml.includes(`"apiBase":""`));
+
+    const auditChunk = await fetch(`${base}/.lr/chunks/audit.js`);
+    assert.equal(auditChunk.status, 200);
+    assert.ok((auditChunk.headers.get("content-type") || "").includes("text/javascript"));
+    const auditChunkBody = await auditChunk.text();
+    assert.ok(auditChunkBody.includes("ui/audit-drawer.js"));
+
+    const chunkTraversal = await fetch(`${base}/.lr/chunks/%2e%2e/index.js`);
+    assert.ok(chunkTraversal.status === 401 || chunkTraversal.status === 404);
+
+    const chunkEncodedSlash = await fetch(`${base}/.lr/chunks/..%2Findex.js`);
+    assert.equal(chunkEncodedSlash.status, 404);
+
+    const chunkUnknown = await fetch(`${base}/.lr/chunks/not-a-chunk.js`);
+    assert.equal(chunkUnknown.status, 404);
   } finally {
     await instance.close();
   }

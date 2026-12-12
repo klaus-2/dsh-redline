@@ -59,5 +59,13 @@ export function createTranslator(dictionaries, initialLang = "auto", navLang) {
     return activeLang;
   };
   t.getLang = () => activeLang;
+  t.hasLocale = (lang) => Boolean(lang && Object.prototype.hasOwnProperty.call(dictionaries, lang));
+  t.registerLocale = (lang, dict) => {
+    if (typeof lang === "string" && lang && dict && typeof dict === "object") {
+      dictionaries[lang] = dict;
+      return true;
+    }
+    return false;
+  };
   return t;
 }

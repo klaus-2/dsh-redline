@@ -9,7 +9,7 @@ import {
   getOverflowActivity,
   computeAnchoredPopoverPosition,
 } from "../core/dock-layout.js";
-import { REPRO_DURATION_PRESETS, supportsTabVideoCapture } from "../core/repro-recorder.js";
+import { REPRO_DURATION_PRESETS, supportsTabVideoCapture } from "../core/repro-meta.js";
 import {
   ZOOM_PRESETS,
   isEnvSimActive,
@@ -1042,7 +1042,10 @@ export function createDock(root, { store, t, actions }) {
       nominalLayout.centerHorizontalDock,
       settings.dock,
       settings.theme,
-      settings.language,
+      settings.lang,
+      t.getLang(),
+      t.hasLocale(t.getLang()),
+      primaryLabels,
       settings.hotkeys,
       mode,
       rulerOn,

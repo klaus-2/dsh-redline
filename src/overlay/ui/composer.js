@@ -4,10 +4,9 @@ import { inspectElementSource, frameworkDisplayName, formatSourceSummary } from 
 import { placePopover, boxModelOf, roundPx } from "../core/geometry.js";
 import { decodePastedImage } from "../core/capture.js";
 import { dictateLocale } from "../core/i18n.js";
-import { releaseReproMedia } from "../core/repro-recorder.js";
+import { releaseReproMedia } from "../core/repro-meta.js";
 import { formatReferenceDeltaSummary } from "../core/reference-overlay.js";
 import { formatSimStateSummary } from "../core/state-simulator.js";
-import { buildReproCard } from "./repro-card.js";
 
 const MAX_CHARS = 300;
 
@@ -18,7 +17,7 @@ const QUICK_TEMPLATE_DEFS = [
   { id: "responsive", labelKey: "tmplMobileLabel", fallbackLabel: "Mobile wrap", textKey: "tmplMobileText", fallbackText: "Check mobile wrapping and prevent horizontal overflow." },
 ];
 
-export function createComposer(root, { t, lang, getSimState, onSubmit, onCancel, onRecordRepro, onCopyTrace, onHighlightSelector, onClearHighlight }) {
+export function createComposer(root, { t, lang, getSimState, mountReproCard, onSubmit, onCancel, onRecordRepro, onCopyTrace, onHighlightSelector, onClearHighlight }) {
   let card = null;
   let cleanupDrag = null;
   let recognition = null;
@@ -283,8 +282,8 @@ export function createComposer(root, { t, lang, getSimState, onSubmit, onCancel,
 
     function renderRepro() {
       clear(reproSlot);
-      if (!attachedRepro) return;
-      const reproCard = buildReproCard(attachedRepro, {
+      if (!attachedRepro || typeof mountReproCard !== "function") return;
+      mountReproCard(reproSlot, attachedRepro, {
         t,
         compact: true,
         onCopy: () => {
@@ -312,7 +311,6 @@ export function createComposer(root, { t, lang, getSimState, onSubmit, onCancel,
         onHighlightSelector,
         onClearHighlight,
       });
-      if (reproCard) reproSlot.appendChild(reproCard);
     }
 
     function renderAttachment() {

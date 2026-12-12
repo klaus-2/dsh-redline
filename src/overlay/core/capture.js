@@ -1,6 +1,15 @@
 import { isOverlayNode } from "./dom.js";
-import { applyRedactionsToCanvas } from "./draw-snap.js";
 import { captureNativeFrame, clampViewportClipRect } from "./native-capture.js";
+
+function resolveRedactionPainter(options) {
+  if (typeof options?.applyRedactions === "function") return options.applyRedactions;
+  const rt = globalThis.__LR_RUNTIME__;
+  if (rt && typeof rt.hasModule === "function" && rt.hasModule("core/draw-snap.js")) {
+    const mod = rt.req("core/draw-snap.js");
+    if (typeof mod?.applyRedactionsToCanvas === "function") return mod.applyRedactionsToCanvas;
+  }
+  return null;
+}
 
 export const CAPTURE_PRESETS = Object.freeze({
   fast: { name: "fast", scale: 1, quality: 0.72, maxEdge: 900 },
@@ -156,18 +165,45 @@ export function loadHtml2Canvas(apiBase = "") {
   }
   if (h2cLoader) return h2cLoader;
 
-  h2cLoader = new Promise((resolve) => {
-    const base = String(apiBase || "").replace(/\/+$/, "");
-    const script = document.createElement("script");
-    script.src = `${base}/.lr/vendor/html2canvas.min.js`;
-    script.async = true;
-    script.onload = () => resolve(typeof window.html2canvas === "function" ? window.html2canvas : null);
-    script.onerror = () => {
-      h2cLoader = null;
-      resolve(null);
-    };
-    document.head.appendChild(script);
-  });
+  h2cLoader = (async () => {
+    // Prefer CSP-safe client bridge injection in Electron webview guests
+    const bridge = globalThis.window.__LR_BRIDGE__;
+    if (bridge && bridge.mode === "client" && typeof bridge.send === "function") {
+      try {
+        const res = await bridge.send("chunk.load", { name: "html2canvas" });
+        if (res && res.ok !== false && typeof globalThis.window.html2canvas === "function") {
+          return globalThis.window.html2canvas;
+        }
+      } catch {
+        // Fall through to script tag fallback
+      }
+    }
+
+    return await new Promise((resolve) => {
+      const base = String(apiBase || "").replace(/\/+$/, "");
+      const script = document.createElement("script");
+      script.src = `${base}/.lr/vendor/html2canvas.min.js`;
+      script.async = true;
+      script.onload = () => {
+        if (script.parentNode) {
+          try {
+            script.parentNode.removeChild(script);
+          } catch {}
+        }
+        resolve(typeof window.html2canvas === "function" ? window.html2canvas : null);
+      };
+      script.onerror = () => {
+        if (script.parentNode) {
+          try {
+            script.parentNode.removeChild(script);
+          } catch {}
+        }
+        h2cLoader = null;
+        resolve(null);
+      };
+      (document.head || document.documentElement).appendChild(script);
+    });
+  })();
   return h2cLoader;
 }
 
@@ -709,8 +745,9 @@ export async function captureViewportShot(options = {}) {
         let raw = native.dataUrl;
         if (Array.isArray(options.redactions) && options.redactions.length > 0) {
           const canvas = await renderDataUrlToCanvas(native.dataUrl, preset.maxEdge);
-          if (canvas) {
-            applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
+          const paintRedactions = resolveRedactionPainter(options);
+          if (canvas && paintRedactions) {
+            paintRedactions(canvas, options.redactions, canvas.width / width);
             raw = canvas.toDataURL("image/jpeg", preset.quality);
           }
         }
@@ -751,7 +788,8 @@ export async function captureViewportShot(options = {}) {
   try {
     const canvas = outcome.value;
     if (Array.isArray(options.redactions) && options.redactions.length > 0 && width > 0) {
-      applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
+      const paintRedactions = resolveRedactionPainter(options);
+      if (paintRedactions) paintRedactions(canvas, options.redactions, canvas.width / width);
     }
     const raw = canvas.toDataURL("image/jpeg", preset.quality);
     const dataUrl = await shrinkShot(raw, preset.maxEdge, preset.quality);
@@ -776,7 +814,8 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
 
   const compositeSketchAndExport = async (canvas, engine) => {
     if (Array.isArray(options.redactions) && options.redactions.length > 0 && width > 0) {
-      applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
+      const paintRedactions = resolveRedactionPainter(options);
+      if (paintRedactions) paintRedactions(canvas, options.redactions, canvas.width / width);
     }
     if (typeof sketchDataUrl === "string" && sketchDataUrl !== "") {
       const sketch = await loadImageElement(sketchDataUrl);

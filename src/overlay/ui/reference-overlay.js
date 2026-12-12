@@ -1179,9 +1179,19 @@ export function createReferenceOverlay(root, { store, t, actions, toasts, pageUr
   window.addEventListener("drop", onDrop);
   window.addEventListener("keydown", onKeyDown, true);
 
+  if (store.getState().referenceOpen && !store.getState().minimized) {
+    renderPanel();
+  }
+
   return {
     hydrate,
-    open: () => store.setState({ referenceOpen: true }),
+    open: () => {
+      if (store.getState().referenceOpen) {
+        if (!panel && !store.getState().minimized) renderPanel();
+      } else {
+        store.setState({ referenceOpen: true });
+      }
+    },
     close: () => store.setState({ referenceOpen: false }),
     toggle: () => store.setState({ referenceOpen: !store.getState().referenceOpen }),
     isOpen: () => Boolean(panel),
