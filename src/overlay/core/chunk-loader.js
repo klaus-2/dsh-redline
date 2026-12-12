@@ -66,7 +66,8 @@ export function getOverlayRuntime(env = globalThis) {
  */
 export function createChunkLoader(options = {}) {
   const env = options.env || globalThis;
-  const runtime = options.runtime || getOverlayRuntime(env);
+  const explicitRuntime = options.runtime || null;
+  const initialRuntime = explicitRuntime || getOverlayRuntime(env);
   const bridge = options.bridge || null;
   const apiBase = String(options.apiBase || "").replace(/\/+$/, "");
   const timeoutMs =
@@ -76,27 +77,64 @@ export function createChunkLoader(options = {}) {
   const inFlight = new Map();
   const loadedLocal = new Set();
 
+  function getRuntime() {
+    return explicitRuntime || getOverlayRuntime(env) || initialRuntime;
+  }
+
+  function hasRegistry() {
+    const rt = getRuntime();
+    return Boolean(
+      (rt && typeof rt.hasChunk === "function") ||
+      (initialRuntime && typeof initialRuntime.hasChunk === "function")
+    );
+  }
+
   function isLoaded(name) {
     if (!isAllowedChunkName(name)) return false;
     if (name === "html2canvas") {
       return typeof env?.window?.html2canvas === "function" || typeof env?.html2canvas === "function";
     }
-    if (runtime && typeof runtime.hasChunk === "function" && runtime.hasChunk(name)) {
-      return true;
+    const rt = getRuntime();
+    if (rt && typeof rt.hasChunk === "function") {
+      if (rt.hasChunk(name)) return true;
+      if (initialRuntime && initialRuntime !== rt && typeof initialRuntime.hasChunk === "function") {
+        return Boolean(initialRuntime.hasChunk(name));
+      }
+      return false;
+    }
+    if (initialRuntime && typeof initialRuntime.hasChunk === "function") {
+      return Boolean(initialRuntime.hasChunk(name));
     }
     return loadedLocal.has(name);
   }
 
   function hasModule(moduleId) {
-    if (!runtime || typeof runtime.hasModule !== "function") return false;
-    return Boolean(runtime.hasModule(moduleId));
+    const rt = getRuntime();
+    if (rt && typeof rt.hasModule === "function" && rt.hasModule(moduleId)) return true;
+    if (initialRuntime && initialRuntime !== rt && typeof initialRuntime.hasModule === "function") {
+      return Boolean(initialRuntime.hasModule(moduleId));
+    }
+    return false;
   }
 
   function requireModule(moduleId) {
-    if (!runtime || typeof runtime.req !== "function") {
-      throw new Error(`Overlay runtime unavailable for module: ${moduleId}`);
+    const rt = getRuntime();
+    if (rt && typeof rt.hasModule === "function" && rt.hasModule(moduleId) && typeof rt.req === "function") {
+      return rt.req(moduleId);
     }
-    return runtime.req(moduleId);
+    if (
+      initialRuntime &&
+      initialRuntime !== rt &&
+      typeof initialRuntime.hasModule === "function" &&
+      initialRuntime.hasModule(moduleId) &&
+      typeof initialRuntime.req === "function"
+    ) {
+      return initialRuntime.req(moduleId);
+    }
+    if (rt && typeof rt.req === "function") {
+      return rt.req(moduleId);
+    }
+    throw new Error(`Overlay runtime unavailable for module: ${moduleId}`);
   }
 
   function loadViaScriptTag(name) {
@@ -133,9 +171,11 @@ export function createChunkLoader(options = {}) {
 
       timer = setTimeout(() => finish(isLoaded(name)), timeoutMs);
       script.onload = () => {
-        const ok = name === "html2canvas" ? isLoaded(name) : isLoaded(name) || true;
-        if (ok) loadedLocal.add(name);
-        finish(ok);
+        const verified = name === "html2canvas" || hasRegistry() ? isLoaded(name) : true;
+        if (verified && !hasRegistry() && name !== "html2canvas") {
+          loadedLocal.add(name);
+        }
+        finish(verified);
       };
       script.onerror = () => finish(false);
 
@@ -153,10 +193,11 @@ export function createChunkLoader(options = {}) {
     try {
       const res = await bridge.send("chunk.load", { name });
       if (res && res.ok !== false) {
-        if (name !== "html2canvas" || isLoaded(name)) {
-          loadedLocal.add(name);
-          return true;
+        if (name === "html2canvas" || hasRegistry()) {
+          return isLoaded(name);
         }
+        loadedLocal.add(name);
+        return true;
       }
       return isLoaded(name);
     } catch {
@@ -187,9 +228,10 @@ export function createChunkLoader(options = {}) {
         ok = await loadViaScriptTag(name);
       }
 
-      if (ok && name.startsWith("locale-") && onLocaleLoaded && runtime?.locales) {
+      if (ok && name.startsWith("locale-") && onLocaleLoaded) {
         const lang = name.slice("locale-".length);
-        const dict = runtime.locales[lang];
+        const rt = getRuntime();
+        const dict = rt?.locales?.[lang] || initialRuntime?.locales?.[lang];
         if (dict) onLocaleLoaded(lang, dict);
       }
       return ok;
@@ -227,8 +269,12 @@ export function createChunkLoader(options = {}) {
     loadLocale,
     getLoadedChunks() {
       const names = new Set(loadedLocal);
-      if (runtime && runtime.loadedChunks) {
-        for (const n of runtime.loadedChunks) names.add(n);
+      const rt = getRuntime();
+      if (rt && rt.loadedChunks) {
+        for (const n of rt.loadedChunks) names.add(n);
+      }
+      if (initialRuntime && initialRuntime !== rt && initialRuntime.loadedChunks) {
+        for (const n of initialRuntime.loadedChunks) names.add(n);
       }
       if (isLoaded("html2canvas")) names.add("html2canvas");
       return Array.from(names);

@@ -172,6 +172,15 @@ const coreLocales = { en: loadLocaleDict(enEntry[1]) };
 
 const coreOutput = `(function () {
   "use strict";
+  if (
+    typeof window !== "undefined" &&
+    window.__LR_LOADED__ === true &&
+    globalThis.__LR_RUNTIME__ &&
+    typeof globalThis.__LR_RUNTIME__.register === "function" &&
+    (typeof document === "undefined" || document.getElementById("dsh-redline-host") !== null)
+  ) {
+    return;
+  }
   const __mods = Object.create(null);
   const __cache = Object.create(null);
   const __loadedChunks = new Set();

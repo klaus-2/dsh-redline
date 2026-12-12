@@ -241,3 +241,103 @@ test("built overlay bundle separates heavy modules and non-English locales into 
 
   assert.equal(ALLOWED_CHUNK_NAMES.length, FEATURE_CHUNKS.length + LOCALE_CHUNKS.length + 1);
 });
+
+test("chunk-loader: does not poison loaded cache when bridge returns ok without registering chunk, allowing subsequent retry", async () => {
+  const runtime = createFakeRuntime();
+  let calls = 0;
+  const bridge = {
+    mode: "client",
+    async send(type, payload) {
+      assert.equal(type, "chunk.load");
+      calls += 1;
+      if (calls === 1) {
+        // Simulate a transient failure where bridge replied ok but chunk did not register
+        return { ok: true, name: payload.name };
+      }
+      runtime.register("repro", { "core/repro-recorder.js": { createReproRecorder: () => ({ id: "ok" }) } });
+      return { ok: true, name: payload.name };
+    },
+  };
+
+  const loader = createChunkLoader({
+    env: { window: {} },
+    runtime,
+    bridge,
+  });
+
+  const first = await loader.loadModule("repro", "core/repro-recorder.js");
+  assert.equal(first, null);
+  assert.equal(loader.isLoaded("repro"), false, "unregistered chunk must not poison isLoaded cache");
+
+  const second = await loader.loadModule("repro", "core/repro-recorder.js");
+  assert.ok(second, "subsequent click/retry must succeed cleanly");
+  assert.equal(second.createReproRecorder().id, "ok");
+  assert.equal(calls, 2);
+});
+
+test("chunk-loader: dynamically resolves globalThis.__LR_RUNTIME__ while keeping previously loaded modules accessible", async () => {
+  const runtimeA = createFakeRuntime();
+  const runtimeB = createFakeRuntime();
+  const env = { window: {}, __LR_RUNTIME__: runtimeA };
+
+  runtimeA.register("style", { "ui/style-inspector.js": { kind: "style-A" } });
+  const loader = createChunkLoader({ env });
+  assert.equal((await loader.loadModule("style", "ui/style-inspector.js")).kind, "style-A");
+
+  // Even if external code replaced __LR_RUNTIME__, newly loaded chunks on runtimeB remain resolvable
+  env.__LR_RUNTIME__ = runtimeB;
+  runtimeB.register("audit", { "ui/audit-drawer.js": { kind: "audit-B" } });
+  assert.equal((await loader.loadModule("audit", "ui/audit-drawer.js")).kind, "audit-B");
+  assert.equal(loader.hasModule("ui/style-inspector.js"), true);
+});
+
+test("built overlay bundle: re-executing lib/overlay.js while already mounted preserves __LR_RUNTIME__ across sequential lazy features", () => {
+  const coreSrc = readFileSync(path.join(ROOT, "lib", "overlay.js"), "utf8");
+  const styleSrc = readFileSync(path.join(ROOT, "lib", "chunks", "style.js"), "utf8");
+  const reproSrc = readFileSync(path.join(ROOT, "lib", "chunks", "repro.js"), "utf8");
+  const auditSrc = readFileSync(path.join(ROOT, "lib", "chunks", "audit.js"), "utf8");
+  const drawSrc = readFileSync(path.join(ROOT, "lib", "chunks", "draw.js"), "utf8");
+
+  const fakeHost = { id: "dsh-redline-host" };
+  let hostMounted = true;
+  const fakeRuntime = createFakeRuntime();
+  const sandbox = {
+    window: { __LR_LOADED__: true },
+    document: {
+      getElementById(id) {
+        return id === "dsh-redline-host" && hostMounted ? fakeHost : null;
+      },
+    },
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.__LR_RUNTIME__ = fakeRuntime;
+  vm.createContext(sandbox);
+
+  // Feature #1 loads before duplicate re-injection
+  vm.runInContext(styleSrc, sandbox, { filename: "lib/chunks/style.js" });
+  assert.equal(fakeRuntime.hasChunk("style"), true);
+  assert.equal(fakeRuntime.hasModule("ui/style-inspector.js"), true);
+
+  // Duplicate re-injection (e.g. Electron did-start-loading / pump-recovery on live page)
+  vm.runInContext(coreSrc, sandbox, { filename: "lib/overlay.js" });
+  assert.equal(
+    sandbox.__LR_RUNTIME__,
+    fakeRuntime,
+    "re-executing lib/overlay.js on an already-mounted page must NOT overwrite globalThis.__LR_RUNTIME__"
+  );
+
+  // Features #2, #3, #4 load AFTER re-injection and must register on the SAME runtime
+  vm.runInContext(reproSrc, sandbox, { filename: "lib/chunks/repro.js" });
+  vm.runInContext(auditSrc, sandbox, { filename: "lib/chunks/audit.js" });
+  vm.runInContext(drawSrc, sandbox, { filename: "lib/chunks/draw.js" });
+
+  assert.equal(fakeRuntime.hasChunk("repro"), true);
+  assert.equal(fakeRuntime.hasModule("core/repro-recorder.js"), true);
+  assert.equal(fakeRuntime.hasModule("ui/repro-card.js"), true);
+  assert.equal(fakeRuntime.hasChunk("audit"), true);
+  assert.equal(fakeRuntime.hasModule("ui/audit-drawer.js"), true);
+  assert.equal(fakeRuntime.hasChunk("draw"), true);
+  assert.equal(fakeRuntime.hasModule("ui/draw-studio.js"), true);
+});
+

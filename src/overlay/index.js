@@ -713,9 +713,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       }
       styleInspectorPendingTarget = target;
       void ensureStyleInspector().then((inst) => {
-        if (!inst || destroyed) return;
         const pending = styleInspectorPendingTarget;
         styleInspectorPendingTarget = null;
+        if (!inst || destroyed) return;
         if (pending && pending.isConnected && store.getState().mode === "adjust" && !store.getState().minimized) {
           inst.open(pending);
         }
@@ -1336,7 +1336,11 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     if (auditDrawerInst) return;
     if ((changed.includes("mode") || changed.includes("minimized")) && st.mode === "audit" && !st.minimized) {
       void ensureAuditDrawer().then((inst) => {
-        if (!inst || destroyed) return;
+        if (destroyed) return;
+        if (!inst) {
+          if (store.getState().mode === "audit") store.setState({ mode: "idle" });
+          return;
+        }
         const cur = store.getState();
         if (cur.mode === "audit" && !cur.minimized) {
           inst.render();
@@ -1415,9 +1419,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       if (visualDiffInst) return visualDiffInst.open(baseline, options);
       pendingDiffOpen = { baseline, options };
       void ensureVisualDiff().then((inst) => {
-        if (!inst || destroyed || !pendingDiffOpen) return;
         const req = pendingDiffOpen;
         pendingDiffOpen = null;
+        if (destroyed || !req) return;
+        if (!inst) {
+          store.setState({ activeDiffId: null });
+          return;
+        }
         const opened = inst.open(req.baseline, req.options);
         if (!opened) store.setState({ activeDiffId: null });
       });
@@ -1486,7 +1494,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       }
       store.setState({ referenceOpen: true });
       void ensureReferenceOverlay().then((inst) => {
-        if (inst && !destroyed && store.getState().referenceOpen) inst.open();
+        if (destroyed) return;
+        if (!inst) {
+          if (store.getState().referenceOpen) store.setState({ referenceOpen: false });
+          return;
+        }
+        if (store.getState().referenceOpen) inst.open();
       });
     },
     close() {
@@ -1502,7 +1515,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       store.setState({ referenceOpen: next });
       if (next) {
         void ensureReferenceOverlay().then((inst) => {
-          if (inst && !destroyed && store.getState().referenceOpen) inst.open();
+          if (destroyed) return;
+          if (!inst) {
+            if (store.getState().referenceOpen) store.setState({ referenceOpen: false });
+            return;
+          }
+          if (store.getState().referenceOpen) inst.open();
         });
       }
     },
@@ -1644,7 +1662,11 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     if (drawStudioInst) return;
     if ((changed.includes("mode") || changed.includes("minimized")) && st.mode === "draw" && !st.minimized) {
       void ensureDrawStudio().then((inst) => {
-        if (!inst || destroyed) return;
+        if (destroyed) return;
+        if (!inst) {
+          if (store.getState().mode === "draw") store.setState({ mode: "idle" });
+          return;
+        }
         const cur = store.getState();
         if (cur.mode === "draw" && !cur.minimized) {
           inst.open();
@@ -1660,7 +1682,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         return;
       }
       void ensureDrawStudio().then((inst) => {
-        if (inst && !destroyed && store.getState().mode === "draw" && !store.getState().minimized) {
+        if (destroyed) return;
+        if (!inst) {
+          if (store.getState().mode === "draw") store.setState({ mode: "idle" });
+          return;
+        }
+        if (store.getState().mode === "draw" && !store.getState().minimized) {
           inst.open();
         }
       });
@@ -1728,9 +1755,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       }
       tourPendingOp = { type: "open", idx: startIdx };
       void ensureTour().then((inst) => {
-        if (!inst || destroyed || !tourPendingOp) return;
         const op = tourPendingOp;
         tourPendingOp = null;
+        if (destroyed || !op) return;
+        if (!inst) {
+          store.setState({ tourOpen: false });
+          return;
+        }
         if (op.type === "seek") inst.seek(op.idx, op.frame);
         else inst.open(op.idx);
       });
@@ -1751,9 +1782,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       }
       tourPendingOp = { type: "seek", idx, frame };
       void ensureTour().then((inst) => {
-        if (!inst || destroyed || !tourPendingOp) return;
         const op = tourPendingOp;
         tourPendingOp = null;
+        if (destroyed || !op) return;
+        if (!inst) {
+          store.setState({ tourOpen: false });
+          return;
+        }
         if (op.type === "seek") inst.seek(op.idx, op.frame);
         else inst.open(op.idx);
       });
