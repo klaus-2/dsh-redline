@@ -1,5 +1,11 @@
 import { OVERLAY_HOST_ID, isOverlayNode, locate, cssPath, quickLabel, captureViewport } from "./core/dom.js";
 import { inspectElementSource } from "./core/component-source.js";
+import {
+  DEFAULT_ERROR_WINDOW_MS,
+  extractSmartDomContext,
+  createPassiveErrorMonitor,
+  mergeRecentErrors,
+} from "./core/handoff-context.js";
 import { hotkeyMatches, isEditableEventTarget } from "./core/hotkeys.js";
 import { createTranslator, resolveUiLanguage } from "./core/i18n.js";
 import {
@@ -221,8 +227,17 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   }
 
   const pageEnv = createPageEnvController(document);
+  const errorMonitor = createPassiveErrorMonitor({ windowMs: DEFAULT_ERROR_WINDOW_MS });
+  let pendingClickErrors = null;
   let reflowScanRaf = 0;
   let pendingReproContext = null;
+
+  function snapshotClickErrors() {
+    pendingClickErrors =
+      store.getState().settings.autoCaptureErrors !== false
+        ? errorMonitor.getRecentErrors()
+        : [];
+  }
 
   const toasts = createToastManager(root);
   const reticle = createReticle(root);
@@ -325,6 +340,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
           repro: p.repro ? serializeReproIfLoaded(p.repro) : null,
           reference: p.reference ? serializeReferenceForTransport(p.reference) : null,
           simState: p.simState ? serializeSimStateForTransport(p.simState) : null,
+          domContext: p.domContext || null,
+          recentErrors: Array.isArray(p.recentErrors) && p.recentErrors.length ? p.recentErrors : undefined,
           stepNotes: Array.isArray(p.stepNotes) && p.stepNotes.length ? p.stepNotes : undefined,
           redactionCount: p.redactionCount > 0 ? p.redactionCount : undefined,
           createdAt: p.createdAt,
@@ -433,6 +450,21 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       draft.kind !== "draw" && draft.baselineShot && draft.baselineShot.dataUrl
         ? draft.baselineShot.dataUrl
         : null;
+    const stSettings = store.getState().settings;
+    const smartBudgetOn = stSettings.smartContextBudget !== false;
+    const autoErrorsOn = stSettings.autoCaptureErrors !== false;
+    const resolvedDomContext =
+      draft.domContext !== undefined
+        ? draft.domContext
+        : draft.kind !== "draw" && draft.target && draft.target.nodeType === 1
+          ? extractSmartDomContext(draft.target, { smartContextBudget: smartBudgetOn })
+          : null;
+    const resolvedRecentErrors = Array.isArray(draft.recentErrors)
+      ? draft.recentErrors
+      : autoErrorsOn
+        ? mergeRecentErrors(pendingClickErrors || [], errorMonitor.getRecentErrors())
+        : [];
+    pendingClickErrors = null;
     const pin = {
       id,
       index,
@@ -462,6 +494,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       rect: pinRect,
       repro: draft.repro || null,
       reference: draft.reference || null,
+      domContext: resolvedDomContext,
+      recentErrors: resolvedRecentErrors,
       stepNotes: Array.isArray(draft.stepNotes) ? draft.stepNotes : [],
       redactionCount: Number.isFinite(draft.redactionCount) ? draft.redactionCount : 0,
       simState:
@@ -593,6 +627,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       await addPinFromDraft(payload);
     },
     onCancel: () => {
+      pendingClickErrors = null;
       reticle.hide();
     },
     onRecordRepro: (ctx) => {
@@ -650,6 +685,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
               await addPinFromDraft({ ...payload, baselineShot });
             },
             onCancel: () => {
+              pendingClickErrors = null;
               pendingStyleBaselinePromise = null;
               pendingStyleBaselineTarget = null;
               reticle.clearLayoutOverlay();
@@ -1031,6 +1067,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     confirmGroup() {
       const list = store.getState().groupSelection;
       if (list.length < 2) return;
+      snapshotClickErrors();
       composer.open({ target: list[0], groupElements: list });
     },
     selectPin(id) {
@@ -1117,6 +1154,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       visualDiff.close();
       reticle.hide();
       store.setState({ mode: "adjust", selectedPinId: null, activeDiffId: null });
+      snapshotClickErrors();
       primePreEditBaseline(target);
       styleInspector.open(target);
     },
@@ -1127,6 +1165,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       visualDiff.close();
       reticle.hide();
       store.setState({ mode: "comment", selectedPinId: null, activeDiffId: null });
+      snapshotClickErrors();
       composer.open({ target });
     },
     openVisualDiff(idOrBaseline, options = {}) {
@@ -1808,6 +1847,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       const target = pickPointAt(ev.clientX, ev.clientY);
       if (!target) return;
       lockedRefEl = target;
+      snapshotClickErrors();
       composer.open({
         target,
         clickPoint: { x: ev.clientX, y: ev.clientY },
@@ -1819,6 +1859,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       const target = pickPointAt(ev.clientX, ev.clientY);
       if (!target) return;
       lockedRefEl = target;
+      snapshotClickErrors();
       primePreEditBaseline(target);
       styleInspector.open(target);
     } else if (state.mode === "group") {
@@ -2116,6 +2157,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     reproRecorder,
     referenceOverlay,
     pageEnv,
+    errorMonitor,
+    getRecentErrors: () => errorMonitor.getRecentErrors(),
     applySettings: applyExternalSettings,
     syncSettings: () => syncStateFromBridge(),
     openTour: (chapterIdx = 0) => {
@@ -2128,6 +2171,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         cancelAnimationFrame(reflowScanRaf);
         reflowScanRaf = 0;
       }
+      errorMonitor.destroy();
       pageEnv.destroy();
       reproRecorder.destroy();
       referenceOverlay.destroy();

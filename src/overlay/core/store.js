@@ -18,6 +18,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   captureQuality: "padrao",
   captureTimeout: 12,
   capturePreset: "balanced",
+  smartContextBudget: true,
+  autoCaptureErrors: true,
+  groupByComponent: true,
   viewportPresets: [390, 768, 1280, 1440],
   hotkeys: {
     comment: "c",
@@ -123,6 +126,9 @@ function mergeNormalizedSettings(base, patch = {}) {
       ? merged.capturePreset
       : qualityMap[merged.captureQuality];
   }
+  merged.smartContextBudget = typeof merged.smartContextBudget === "boolean" ? merged.smartContextBudget : true;
+  merged.autoCaptureErrors = typeof merged.autoCaptureErrors === "boolean" ? merged.autoCaptureErrors : true;
+  merged.groupByComponent = typeof merged.groupByComponent === "boolean" ? merged.groupByComponent : true;
   if (src.tourDone !== undefined && src.tourSeen === undefined) {
     merged.tourSeen = Boolean(src.tourDone);
   }
@@ -154,6 +160,9 @@ export function settingsEqual(a, b) {
     Number(a.captureTimeout) !== Number(b.captureTimeout) ||
     a.captureQuality !== b.captureQuality ||
     a.capturePreset !== b.capturePreset ||
+    Boolean(a.smartContextBudget) !== Boolean(b.smartContextBudget) ||
+    Boolean(a.autoCaptureErrors) !== Boolean(b.autoCaptureErrors) ||
+    Boolean(a.groupByComponent) !== Boolean(b.groupByComponent) ||
     Boolean(a.tourSeen) !== Boolean(b.tourSeen)
   ) {
     return false;

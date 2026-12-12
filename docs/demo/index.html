@@ -1352,6 +1352,9 @@
         toolbarDock: saved.toolbarDock || "dock-bottom-center",
         drawDock: saved.drawDock || "dock-top-center",
         hideToolbar: Boolean(saved.hideToolbar),
+        smartContextBudget: saved.smartContextBudget !== false,
+        autoCaptureErrors: saved.autoCaptureErrors !== false,
+        groupByComponent: saved.groupByComponent !== false,
         keys: saved.keys || undefined,
         tourSeen: saved.tourDone !== false
       };
@@ -1401,13 +1404,31 @@
       });
     }
 
+    let lastFormattedContext = "";
+
     function renderLog() {
-      if (!events.length) return;
-      logEl.textContent = JSON.stringify(events.slice(-6).reverse(), null, 2);
       const latestPins = events.filter((e) => e.type === "annotations.submit").slice(-1)[0];
       if (latestPins && Array.isArray(latestPins.payload?.annotations)) {
         countEl.textContent = String(latestPins.payload.annotations.length);
       }
+      if (lastFormattedContext) {
+        logEl.textContent = lastFormattedContext;
+        return;
+      }
+      if (!events.length) return;
+      logEl.textContent = JSON.stringify(events.slice(-6).reverse(), null, 2);
+    }
+
+    async function refreshFormattedPreview() {
+      try {
+        const res = await fetch("/api/demo/handoff-preview", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && typeof data.context === "string" && data.context.trim() !== "") {
+          lastFormattedContext = data.context;
+          renderLog();
+        }
+      } catch {}
     }
 
     if (window.__LR_BRIDGE__ && typeof window.__LR_BRIDGE__.send === "function") {
@@ -1421,6 +1442,9 @@
               toolbarDock: payload.toolbarDock || (payload.dock ? "dock-" + payload.dock : prev.toolbarDock),
               drawDock: payload.drawDock || prev.drawDock,
               theme: payload.theme || prev.theme,
+              smartContextBudget: payload.smartContextBudget !== undefined ? Boolean(payload.smartContextBudget) : prev.smartContextBudget,
+              autoCaptureErrors: payload.autoCaptureErrors !== undefined ? Boolean(payload.autoCaptureErrors) : prev.autoCaptureErrors,
+              groupByComponent: payload.groupByComponent !== undefined ? Boolean(payload.groupByComponent) : prev.groupByComponent,
               tourDone: payload.tourDone !== undefined ? Boolean(payload.tourDone) : prev.tourDone
             };
             localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -1441,6 +1465,9 @@
           renderLog();
         }
         const res = await origSend(type, payload);
+        if (type === "annotations.submit") {
+          void refreshFormattedPreview();
+        }
         if (type === "state.get" && res && typeof res === "object" && window.__LR_DEMO_OVERRIDES__) {
           return {
             ...res,
@@ -1456,6 +1483,9 @@
 
     document.getElementById("handoff-toggle").addEventListener("click", () => {
       drawer.classList.toggle("is-open");
+      if (drawer.classList.contains("is-open")) {
+        void refreshFormattedPreview();
+      }
     });
     document.getElementById("handoff-close").addEventListener("click", () => {
       drawer.classList.remove("is-open");

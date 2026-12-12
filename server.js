@@ -2,7 +2,7 @@
 import { createServer, request as httpRequest } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startServer } from "./lib/index.js";
+import { startServer, globalPending } from "./lib/index.js";
 import { createFileAssetCache, resolveDevMode, sendCachedAsset } from "./lib/asset-cache.js";
 import {
   contentTypeFor,
@@ -143,6 +143,22 @@ export async function createDevServer(options = {}) {
             : { ok: false, code: "COUPON_INVALID", error: "Promo code REDLINE26 expired or incompatible with active bundle" }
         );
         res.writeHead(status, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": String(Buffer.byteLength(payload)),
+          "cache-control": "no-store"
+        });
+        res.end(payload);
+        return;
+      }
+
+      if (pathname === "/api/demo/handoff-preview" && req.method === "GET") {
+        const payload = JSON.stringify({
+          ok: true,
+          context: typeof globalPending.context === "string" ? globalPending.context : "",
+          sections: Array.isArray(globalPending.sections) ? globalPending.sections : [],
+          pinCount: Array.isArray(globalPending.snapshot?.pins) ? globalPending.snapshot.pins.length : 0,
+        });
+        res.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
           "content-length": String(Buffer.byteLength(payload)),
           "cache-control": "no-store"
