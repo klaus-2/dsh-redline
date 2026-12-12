@@ -1631,6 +1631,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     },
     isTyping: () => Boolean(drawStudioInst && drawStudioInst.isTyping()),
     getDocument: () => (drawStudioInst ? drawStudioInst.getDocument() : null),
+    getRenderStats: () => (drawStudioInst && typeof drawStudioInst.getRenderStats === "function" ? drawStudioInst.getRenderStats() : null),
     animateDrawDockTo: (target) => (drawStudioInst ? drawStudioInst.animateDrawDockTo(target) : undefined),
     setTool: (tool) => {
       if (drawStudioInst) {
@@ -2109,6 +2110,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     store,
     actions,
     chunkLoader,
+    drawStudio,
     tour,
     visualDiff,
     reproRecorder,

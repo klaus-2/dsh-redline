@@ -45,6 +45,7 @@ const FEATURE_CHUNKS = {
   draw: [
     "core/draw-snap.js",
     "core/draw-engine.js",
+    "core/draw-surface.js",
     "ui/draw-studio.js",
   ],
   audit: [

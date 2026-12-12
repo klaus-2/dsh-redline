@@ -26,15 +26,38 @@ import {
   normalizeRedactionRegions,
   buildSketchPayloadSummary,
 } from "../core/draw-snap.js";
+import {
+  createDrawSurfaceEngine,
+  extractCoalescedPagePoints,
+} from "../core/draw-surface.js";
 import { captureViewportBackdrop, pickPointAt } from "../core/capture.js";
 
 const SHAPE_IDS = new Set(SHAPE_DEFS.map((s) => s.id));
 const SNAP_TOOLS = new Set(["line", "arrow", "stepArrow", "rect", "ellipse", "redact", "step"]);
 
+function renderAngleBadge(ctx, item, deg) {
+  if (!ctx || !item || typeof deg !== "number") return;
+  ctx.save();
+  const label = `${deg}°`;
+  ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+  const tw = ctx.measureText(label).width;
+  const bx = item.x2 + 12;
+  const by = item.y2 - 26;
+  ctx.fillStyle = "rgba(14, 15, 19, 0.9)";
+  ctx.fillRect(bx - 5, by - 4, tw + 10, 20);
+  ctx.fillStyle = "#f3f2ee";
+  ctx.textBaseline = "top";
+  ctx.fillText(label, bx, by);
+  ctx.restore();
+}
+
 export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend, onClose }) {
   const doc = createDrawDocument();
   let canvas = null;
   let ctx = null;
+  let activeCanvas = null;
+  let activeCtx = null;
+  let canvasDpr = 1;
   let isEditing = false;
   let sending = false;
   let barWrap = null;
@@ -48,7 +71,15 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
   let caretVisible = true;
   let caretTimer = null;
   let editingStepInput = false;
-  const redrawScheduler = createFrameScheduler(redraw, 60);
+  // Uncapped native display refresh rate (60 / 120 / 144 / 240 Hz)
+  const redrawScheduler = createFrameScheduler(redraw, 0);
+
+  const surface = createDrawSurfaceEngine({
+    renderItem: renderDrawItem,
+    renderTyping: renderTypingDraft,
+    renderSnap: renderSnapOverlay,
+    renderAngleBadge,
+  });
 
   let activeTool = "stroke";
   let lastShape = "arrow";
@@ -63,6 +94,7 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
   let activeSnap = null;
   let pixelBackdrop = null;
   let pixelBackdropToken = 0;
+  let pixelBackdropRevision = 0;
   let backdropScrollTimer = null;
 
   let draftItem = null;
@@ -71,6 +103,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
   let resizeHandle = null;
   let dragStart = null;
   let dragOrigItem = null;
+  let dragPreviewItem = null;
+  let dragMoved = false;
 
   let openMenuAnchor = null;
 
@@ -93,6 +127,7 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     void captureViewportBackdrop({ apiBase, scale: 0.35 }).then((snap) => {
       if (token !== pixelBackdropToken || !snap) return;
       pixelBackdrop = snap;
+      pixelBackdropRevision++;
       scheduleRedraw();
     });
   }
@@ -161,12 +196,27 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = window.innerWidth;
     const h = window.innerHeight;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    const pxW = Math.round(w * dpr);
+    const pxH = Math.round(h * dpr);
+    canvasDpr = dpr;
+
+    canvas.width = pxW;
+    canvas.height = pxH;
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
     ctx = canvas.getContext("2d");
     if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    if (activeCanvas) {
+      activeCanvas.width = pxW;
+      activeCanvas.height = pxH;
+      activeCanvas.style.width = `${w}px`;
+      activeCanvas.style.height = `${h}px`;
+      activeCtx = activeCanvas.getContext("2d");
+      if (activeCtx) activeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    surface.invalidateStatic();
     if (isEditing) refreshSnapTargets(true);
     redraw();
   }
@@ -186,41 +236,30 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     const h = window.innerHeight;
     const sx = window.scrollX || 0;
     const sy = window.scrollY || 0;
-    ctx.clearRect(0, 0, w, h);
-    ctx.save();
-    ctx.translate(-sx, -sy);
-    const selId = isEditing && !forComposite ? doc.getSelectedId() : null;
-    for (const item of doc.getItems()) {
-      renderDrawItem(ctx, item, {
-        selected: isEditing && !forComposite && item.id === selId,
-        forComposite,
-        pixelBackdrop,
-      });
-    }
-    if (isEditing && !forComposite && draftItem) {
-      renderDrawItem(ctx, draftItem, { selected: false, forComposite: false, pixelBackdrop });
-      if (typeof draftAngleDeg === "number" && (draftItem.type === "line" || draftItem.type === "arrow" || draftItem.type === "stepArrow")) {
-        ctx.save();
-        const label = `${draftAngleDeg}°`;
-        ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
-        const tw = ctx.measureText(label).width;
-        const bx = draftItem.x2 + 12;
-        const by = draftItem.y2 - 26;
-        ctx.fillStyle = "rgba(14, 15, 19, 0.9)";
-        ctx.fillRect(bx - 5, by - 4, tw + 10, 20);
-        ctx.fillStyle = "#f3f2ee";
-        ctx.textBaseline = "top";
-        ctx.fillText(label, bx, by);
-        ctx.restore();
-      }
-    }
-    if (isEditing && !forComposite && activeSnap && activeSnap.snapped) {
-      renderSnapOverlay(ctx, activeSnap);
-    }
-    if (isEditing && !forComposite && typing) {
-      renderTypingDraft(ctx, typing, caretVisible);
-    }
-    ctx.restore();
+    const excludedId = !forComposite && dragPreviewItem && dragOrigItem ? dragOrigItem.id : null;
+    surface.paintFrame({
+      staticCtx: ctx,
+      activeCtx: forComposite ? null : activeCtx,
+      items: doc.getItems(),
+      docVersion: typeof doc.getVersion === "function" ? doc.getVersion() : doc.getItems().length,
+      selectedId: doc.getSelectedId(),
+      excludedId,
+      isEditing,
+      forComposite,
+      draftItem: forComposite ? null : draftItem,
+      draftAngleDeg: forComposite ? null : draftAngleDeg,
+      activeEditItem: forComposite ? null : dragPreviewItem,
+      activeSnap: forComposite ? null : activeSnap,
+      typing: forComposite ? null : typing,
+      caretVisible,
+      pixelBackdrop,
+      backdropToken: pixelBackdropRevision,
+      width: w,
+      height: h,
+      dpr: canvasDpr,
+      scrollX: sx,
+      scrollY: sy,
+    });
   }
 
   function redraw() {
@@ -429,13 +468,15 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     }
   }
 
-  function eraseAt(x, y) {
+  function eraseAt(x, y, deferRender = false) {
     const idx = hitTestDraw(doc.getItems(), x, y, 12);
     if (idx === -1) return false;
     doc.remove(doc.getItems()[idx].id);
-    redraw();
-    renderBar();
-    renderStepsPanel();
+    if (!deferRender) {
+      redraw();
+      renderBar();
+      renderStepsPanel();
+    }
     return true;
   }
 
@@ -528,6 +569,9 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
           resizeHandle = handle;
           dragStart = { x: rawPt.x, y: rawPt.y };
           dragOrigItem = JSON.parse(JSON.stringify(selItem));
+          dragPreviewItem = JSON.parse(JSON.stringify(selItem));
+          dragMoved = false;
+          redraw();
           return;
         }
       }
@@ -538,6 +582,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
         dragMode = "move";
         dragStart = { x: rawPt.x, y: rawPt.y };
         dragOrigItem = JSON.parse(JSON.stringify(hit));
+        dragPreviewItem = JSON.parse(JSON.stringify(hit));
+        dragMoved = false;
         redraw();
         renderStepsPanel();
         return;
@@ -596,10 +642,24 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
 
   function onPointerMove(ev) {
     if (!isEditing || (magnetic && magnetic.isDragging())) return;
-    const rawPt = toPagePoint(ev);
+    const scrollX = window.scrollX || 0;
+    const scrollY = window.scrollY || 0;
+    const rawPt = clientToPagePoint(ev.clientX, ev.clientY, scrollX, scrollY);
 
     if (activeTool === "eraser" && ev.buttons === 1) {
-      eraseAt(rawPt.x, rawPt.y);
+      const sample = extractCoalescedPagePoints(ev, scrollX, scrollY, null, { minDistPx: 2 });
+      surface.recordCoalescedSample(sample.rawCount, sample.points.length);
+      let erasedAny = false;
+      for (let i = 0; i < sample.points.length; i++) {
+        if (eraseAt(sample.points[i].x, sample.points[i].y, true)) {
+          erasedAny = true;
+        }
+      }
+      if (erasedAny) {
+        scheduleRedraw();
+        renderBar();
+        renderStepsPanel();
+      }
       return;
     }
 
@@ -620,7 +680,17 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
 
     if (dragMode === "draw" && draftItem) {
       if (draftItem.type === "stroke") {
-        draftItem.points.push({ x: rawPt.x, y: rawPt.y });
+        const pts = draftItem.points;
+        const lastPt = pts.length > 0 ? pts[pts.length - 1] : null;
+        const sample = extractCoalescedPagePoints(ev, scrollX, scrollY, lastPt, {
+          minDistPx: 1.25,
+          finalMinDistPx: 0.5,
+        });
+        surface.recordCoalescedSample(sample.rawCount, sample.points.length);
+        if (sample.points.length === 0) return;
+        for (let i = 0; i < sample.points.length; i++) {
+          pts.push(sample.points[i]);
+        }
       } else if (draftItem.type === "line" || draftItem.type === "arrow" || draftItem.type === "stepArrow") {
         if (ev.shiftKey) {
           activeSnap = null;
@@ -648,8 +718,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
       }
       scheduleRedraw();
     } else if (dragMode === "move" && dragOrigItem && dragStart) {
-      const moved = moveDrawItem(dragOrigItem, rawPt.x - dragStart.x, rawPt.y - dragStart.y);
-      doc.update(dragOrigItem.id, moved, false);
+      dragPreviewItem = moveDrawItem(dragOrigItem, rawPt.x - dragStart.x, rawPt.y - dragStart.y);
+      dragMoved = true;
       scheduleRedraw();
     } else if (dragMode === "resize" && dragOrigItem && resizeHandle) {
       let targetX = rawPt.x;
@@ -669,7 +739,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
         resized.targetLabel = snapRes.target.label || "";
         resized.targetAnchor = snapRes.anchor || "";
       }
-      doc.update(dragOrigItem.id, resized, false);
+      dragPreviewItem = resized;
+      dragMoved = true;
       scheduleRedraw();
     }
   }
@@ -722,10 +793,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
       renderBar();
       renderStepsPanel(focusNewStepId);
     } else if ((dragMode === "move" || dragMode === "resize") && dragOrigItem) {
-      const current = doc.getItems().find((it) => it.id === dragOrigItem.id);
-      if (current) {
-        doc.update(dragOrigItem.id, dragOrigItem, false);
-        doc.update(dragOrigItem.id, current, true);
+      if (dragMoved && dragPreviewItem) {
+        doc.update(dragOrigItem.id, dragPreviewItem, true);
         renderBar();
         renderStepsPanel();
       }
@@ -735,6 +804,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     resizeHandle = null;
     dragStart = null;
     dragOrigItem = null;
+    dragPreviewItem = null;
+    dragMoved = false;
     redrawScheduler.cancel();
     redraw();
   }
@@ -1267,7 +1338,9 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
   function ensureCanvas() {
     if (canvas) return;
     canvas = el("canvas", { class: "rl-draw-canvas", tabindex: "-1" });
+    activeCanvas = el("canvas", { class: "rl-draw-canvas-active", "aria-hidden": "true" });
     root.appendChild(canvas);
+    root.appendChild(activeCanvas);
     window.addEventListener("resize", resizeCanvas);
     window.addEventListener("scroll", scheduleRedraw, { passive: true, capture: true });
     resizeCanvas();
@@ -1275,11 +1348,19 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
 
   function removeCanvas() {
     redrawScheduler.cancel();
-    if (!canvas) return;
-    canvas.removeEventListener("pointerdown", onPointerDown);
-    canvas.remove();
-    canvas = null;
-    ctx = null;
+    surface.dispose();
+    if (!canvas && !activeCanvas) return;
+    if (canvas) {
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.remove();
+      canvas = null;
+      ctx = null;
+    }
+    if (activeCanvas) {
+      activeCanvas.remove();
+      activeCanvas = null;
+      activeCtx = null;
+    }
     window.removeEventListener("resize", resizeCanvas);
     window.removeEventListener("scroll", scheduleRedraw, { capture: true });
   }
@@ -1298,6 +1379,9 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     }
     ensureCanvas();
     canvas.classList.toggle("is-passive", !isEditing);
+    if (activeCanvas) {
+      activeCanvas.style.display = isEditing ? "" : "none";
+    }
     if (!isEditing) {
       canvas.style.cursor = "default";
     } else {
@@ -1388,6 +1472,8 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     resizeHandle = null;
     dragStart = null;
     dragOrigItem = null;
+    dragPreviewItem = null;
+    dragMoved = false;
     editingStepInput = false;
     doc.select(null);
     isEditing = false;
@@ -1398,6 +1484,9 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     }
     if (canvas) {
       canvas.removeEventListener("pointerdown", onPointerDown);
+    }
+    if (activeCtx) {
+      surface.resetActive(activeCtx, window.innerWidth, window.innerHeight, canvasDpr);
     }
     if (barWrap) {
       barWrap.remove();
@@ -1442,6 +1531,7 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     close,
     isTyping: () => typing !== null || editingStepInput,
     getDocument: () => doc,
+    getRenderStats: () => surface.getStats(),
     animateDrawDockTo: (target) => magnetic && magnetic.animateDockTo(target),
     setTool: (tool) => {
       commitTyping();

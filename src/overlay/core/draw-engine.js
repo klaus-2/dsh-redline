@@ -578,6 +578,7 @@ export function createDrawDocument() {
   let items = [];
   let selectedId = null;
   let seq = 1;
+  let version = 1;
   const undoStack = [];
   const redoStack = [];
 
@@ -594,8 +595,13 @@ export function createDrawDocument() {
   return {
     getItems: () => items,
     getSelectedId: () => selectedId,
+    getVersion: () => version,
     select(id) {
-      selectedId = id ?? null;
+      const next = id ?? null;
+      if (selectedId !== next) {
+        selectedId = next;
+        version++;
+      }
     },
     nextStepNumber() {
       let max = 0;
@@ -610,17 +616,20 @@ export function createDrawDocument() {
       pushUndo();
       const created = { ...JSON.parse(JSON.stringify(item)), id: item.id || `d_${seq++}` };
       items.push(created);
+      version++;
       return created;
     },
     replaceAll(nextItems, recordHistory = true) {
       if (recordHistory) pushUndo();
       items = JSON.parse(JSON.stringify(nextItems || []));
+      version++;
     },
     update(id, nextItem, recordHistory = true) {
       const idx = items.findIndex((x) => x.id === id);
       if (idx === -1) return false;
       if (recordHistory) pushUndo();
       items[idx] = { ...JSON.parse(JSON.stringify(nextItem)), id };
+      version++;
       return true;
     },
     remove(id) {
@@ -638,6 +647,7 @@ export function createDrawDocument() {
         }
       }
       if (selectedId === id) selectedId = null;
+      version++;
       return true;
     },
     clear() {
@@ -645,6 +655,7 @@ export function createDrawDocument() {
       pushUndo();
       items = [];
       selectedId = null;
+      version++;
       return true;
     },
     undo() {
@@ -652,12 +663,14 @@ export function createDrawDocument() {
       redoStack.push(snapshot());
       items = undoStack.pop();
       if (selectedId && !items.some((x) => x.id === selectedId)) selectedId = null;
+      version++;
       return true;
     },
     redo() {
       if (!redoStack.length) return false;
       undoStack.push(snapshot());
       items = redoStack.pop();
+      version++;
       return true;
     },
     canUndo: () => undoStack.length > 0,

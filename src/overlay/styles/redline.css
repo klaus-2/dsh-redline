@@ -2505,6 +2505,14 @@
   cursor: default;
 }
 
+.rl-draw-canvas-active {
+  position: fixed;
+  inset: 0;
+  z-index: 51;
+  pointer-events: none;
+  outline: none;
+}
+
 .rl-draw-wrap {
   position: fixed;
   z-index: 68;
