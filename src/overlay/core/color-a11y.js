@@ -229,24 +229,46 @@ export function evaluateLiveContrast(fgInput, bgInput, options = {}) {
   };
 }
 
-export function effectiveBackgroundColor(el, getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null) {
+export function effectiveBackgroundColor(
+  el,
+  getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
+  bgCache = null
+) {
   const fallback = { r: 17, g: 19, b: 25, a: 1 };
   if (!el || !getStyle) return fallback;
-  const stack = [];
+  if (bgCache && bgCache.has(el)) {
+    return bgCache.get(el);
+  }
+  const chain = [];
   let cur = el;
+  let base = null;
   while (cur && cur.nodeType === 1) {
+    if (bgCache && bgCache.has(cur)) {
+      base = bgCache.get(cur);
+      break;
+    }
     const parsed = parseColor(getStyle(cur).backgroundColor);
-    if (parsed && parsed.a > 0) {
-      stack.push(parsed);
-      if (parsed.a >= 0.99) break;
+    chain.push({ node: cur, color: parsed });
+    if (parsed && parsed.a >= 0.99) {
+      base = { r: 255, g: 255, b: 255, a: 1 };
+      break;
     }
     cur = cur.parentElement;
   }
-  let acc = { r: 255, g: 255, b: 255, a: 1 };
-  for (let i = stack.length - 1; i >= 0; i -= 1) {
-    acc = compositeOver(stack[i], acc);
+
+  let acc = base || { r: 255, g: 255, b: 255, a: 1 };
+  let sawColor = Boolean(base);
+  for (let i = chain.length - 1; i >= 0; i -= 1) {
+    const entry = chain[i];
+    if (entry.color && entry.color.a > 0) {
+      acc = compositeOver(entry.color, acc);
+      sawColor = true;
+    }
+    if (bgCache) {
+      bgCache.set(entry.node, sawColor ? acc : fallback);
+    }
   }
-  return stack.length > 0 ? acc : fallback;
+  return sawColor ? acc : fallback;
 }
 
 export function deriveAltText(descriptor) {
@@ -445,15 +467,15 @@ export function auditElement(el, options = {}) {
   const rows = [];
   if (!el || el.nodeType !== 1 || !getStyle) return rows;
 
-  const cs = getStyle(el);
+  const cs = options.computedStyle || getStyle(el);
   const tag = el.tagName.toLowerCase();
-  const rect = el.getBoundingClientRect();
+  const rect = options.rect || el.getBoundingClientRect();
 
   // 1. Text contrast (only elements with direct visible text)
   const hasDirectText = [...(el.childNodes || [])].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0);
   if (hasDirectText) {
     const fg = parseColor(cs.color);
-    const bg = effectiveBackgroundColor(el, getStyle);
+    const bg = effectiveBackgroundColor(el, getStyle, options.bgCache || null);
     const ratio = fg ? contrastRatio(fg, bg) : null;
     const fontSize = parseFloat(cs.fontSize) || 14;
     const fontWeight = parseInt(cs.fontWeight, 10) || 400;

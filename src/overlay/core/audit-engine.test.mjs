@@ -2,16 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BATCH_VIEWPORTS,
+  NON_VISUAL_AUDIT_TAGS,
   auditFocusOrderDescriptor,
   analyzeCssRuleFocusEffect,
   auditFocusVisibleElement,
   auditHeadingHierarchy,
+  extractHeadingEntry,
   auditImageClsDescriptor,
   evaluateMediaQueryForWidth,
+  isOverflowContainedByAncestor,
   pruneCascadeOverflowFindings,
   mergeBatchAuditFindings,
 } from "./audit-engine.js";
-import { overflowWidth, applyAuditFixLive, auditElement, groupAuditFindings } from "./color-a11y.js";
+import { overflowWidth, applyAuditFixLive, auditElement, effectiveBackgroundColor, groupAuditFindings } from "./color-a11y.js";
 
 test("auditFocusOrderDescriptor flags positive tabindex on native and custom elements", () => {
   const nativeHit = auditFocusOrderDescriptor({
@@ -272,4 +275,68 @@ test("pruneCascadeOverflowFindings isolates root-cause 390px overflow culprit fr
   assert.equal(pruned.length, 1);
   assert.equal(pruned[0].selector, "div#qa-mobile-overflow-ribbon");
 });
+
+test("memoized isOverflowContainedByAncestor and effectiveBackgroundColor avoid redundant ancestor walks while preserving clipping-parent accuracy", () => {
+  assert.equal(NON_VISUAL_AUDIT_TAGS.has("script"), true);
+  assert.equal(NON_VISUAL_AUDIT_TAGS.has("div"), false);
+
+  const body = { nodeType: 1, tagName: "BODY", parentElement: null };
+  const wrapper = { nodeType: 1, tagName: "DIV", parentElement: body };
+  const clipper = { nodeType: 1, tagName: "DIV", parentElement: wrapper };
+  const child = { nodeType: 1, tagName: "SPAN", parentElement: clipper };
+  const grandchild = { nodeType: 1, tagName: "STRONG", parentElement: child };
+
+  const styles = new Map([
+    [body, { overflowX: "visible", backgroundColor: "rgb(255, 255, 255)" }],
+    [wrapper, { overflowX: "visible", backgroundColor: "rgba(0, 0, 0, 0)" }],
+    [clipper, { overflowX: "hidden", backgroundColor: "rgb(20, 22, 27)" }],
+    [child, { overflowX: "visible", backgroundColor: "rgba(0, 0, 0, 0)" }],
+    [grandchild, { overflowX: "visible", backgroundColor: "rgba(0, 0, 0, 0)" }],
+  ]);
+
+  let styleReads = 0;
+  const getStyle = (el) => {
+    styleReads += 1;
+    return styles.get(el);
+  };
+  const getRect = () => ({ left: 0, right: 360, width: 360, height: 100 });
+  const bounds = { left: 0, right: 390, width: 390 };
+  const containCache = new WeakMap();
+
+  // Document-order scan: parent visited before children!
+  // clipper itself has no clipping ancestor -> false, yet its child MUST still detect clipper as clipping!
+  assert.equal(isOverflowContainedByAncestor(wrapper, bounds, getStyle, { getRect, cache: containCache }), false);
+  assert.equal(isOverflowContainedByAncestor(clipper, bounds, getStyle, { getRect, cache: containCache }), false);
+  assert.equal(isOverflowContainedByAncestor(child, bounds, getStyle, { getRect, cache: containCache }), true);
+  assert.equal(isOverflowContainedByAncestor(grandchild, bounds, getStyle, { getRect, cache: containCache }), true);
+  // Wrapper & clipper were only read once each thanks to WeakMap memoization
+  assert.ok(styleReads <= 4, `expected <= 4 style reads with WeakMap cache, got ${styleReads}`);
+
+  // effectiveBackgroundColor with bgCache returns exact opaque parent bg with minimal walks
+  let bgReads = 0;
+  const bgGetStyle = (el) => {
+    bgReads += 1;
+    return styles.get(el);
+  };
+  const bgCache = new WeakMap();
+  const c1 = effectiveBackgroundColor(clipper, bgGetStyle, bgCache);
+  const c2 = effectiveBackgroundColor(child, bgGetStyle, bgCache);
+  const c3 = effectiveBackgroundColor(grandchild, bgGetStyle, bgCache);
+  assert.deepEqual(c1, { r: 20, g: 22, b: 27, a: 1 });
+  assert.deepEqual(c2, { r: 20, g: 22, b: 27, a: 1 });
+  assert.deepEqual(c3, { r: 20, g: 22, b: 27, a: 1 });
+  assert.equal(bgReads, 3, "each element in chain should be queried at most once when bgCache is warm");
+
+  // Single-node extractHeadingEntry handles h1..h6 and role="heading"
+  const h3 = {
+    nodeType: 1,
+    tagName: "H3",
+    textContent: "Section Title",
+    getAttribute: () => null,
+  };
+  const entry = extractHeadingEntry(h3, { rect: { width: 200, height: 28 }, quickLabel: () => "h3", cssPath: () => "h3" });
+  assert.equal(entry.level, 3);
+  assert.equal(entry.selector, "h3");
+});
+
 

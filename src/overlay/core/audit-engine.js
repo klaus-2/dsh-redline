@@ -9,6 +9,23 @@ export const BATCH_VIEWPORTS = Object.freeze([
 
 const NATIVELY_FOCUSABLE_TAGS = new Set(["button", "a", "input", "select", "textarea", "summary", "details"]);
 
+export const NON_VISUAL_AUDIT_TAGS = new Set([
+  "script",
+  "style",
+  "link",
+  "meta",
+  "noscript",
+  "template",
+  "head",
+  "title",
+  "base",
+  "br",
+  "wbr",
+  "source",
+  "track",
+  "param",
+]);
+
 export function isNativelyFocusableDescriptor(desc) {
   if (!desc) return false;
   const tag = String(desc.tag || "").toLowerCase();
@@ -339,37 +356,46 @@ export function auditHeadingHierarchy(entries) {
 }
 
 /**
+ * Extracts a heading entry from a single visible element, or returns null if not a heading.
+ */
+export function extractHeadingEntry(node, helpers = {}) {
+  if (!node || node.nodeType !== 1) return null;
+  const tag = node.tagName.toLowerCase();
+  let level = 0;
+  const headingMatch = /^h([1-6])$/.exec(tag);
+  if (headingMatch) {
+    const ariaLevel = Number.parseInt(node.getAttribute("aria-level") || "", 10);
+    level = Number.isFinite(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6 ? ariaLevel : Number(headingMatch[1]);
+  } else if (node.getAttribute("role") === "heading") {
+    const ariaLevel = Number.parseInt(node.getAttribute("aria-level") || "2", 10);
+    level = Number.isFinite(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6 ? ariaLevel : 2;
+  }
+  if (!level) return null;
+  const rect =
+    helpers.rect ||
+    (typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : { width: 1, height: 1 });
+  if (rect.width === 0 && rect.height === 0) return null;
+  const quickLabelFn = helpers.quickLabel || ((n) => n.tagName.toLowerCase());
+  const cssPathFn = helpers.cssPath || ((n) => n.tagName.toLowerCase());
+  return {
+    tag,
+    level,
+    text: String(node.textContent || "").trim().slice(0, 60),
+    element: node,
+    label: quickLabelFn(node),
+    selector: cssPathFn(node),
+  };
+}
+
+/**
  * Extracts document-order heading entries (h1..h6 and [role="heading"][aria-level]) from a node list.
  */
 export function extractHeadingEntries(nodes, helpers = {}) {
   const entries = [];
   if (!Array.isArray(nodes)) return entries;
-  const quickLabelFn = helpers.quickLabel || ((n) => n.tagName.toLowerCase());
-  const cssPathFn = helpers.cssPath || ((n) => n.tagName.toLowerCase());
-
   for (const node of nodes) {
-    if (!node || node.nodeType !== 1) continue;
-    const tag = node.tagName.toLowerCase();
-    let level = 0;
-    const headingMatch = /^h([1-6])$/.exec(tag);
-    if (headingMatch) {
-      const ariaLevel = Number.parseInt(node.getAttribute("aria-level") || "", 10);
-      level = Number.isFinite(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6 ? ariaLevel : Number(headingMatch[1]);
-    } else if (node.getAttribute("role") === "heading") {
-      const ariaLevel = Number.parseInt(node.getAttribute("aria-level") || "2", 10);
-      level = Number.isFinite(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6 ? ariaLevel : 2;
-    }
-    if (!level) continue;
-    const rect = typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : { width: 1, height: 1 };
-    if (rect.width === 0 && rect.height === 0) continue;
-    entries.push({
-      tag,
-      level,
-      text: String(node.textContent || "").trim().slice(0, 60),
-      element: node,
-      label: quickLabelFn(node),
-      selector: cssPathFn(node),
-    });
+    const entry = extractHeadingEntry(node, helpers);
+    if (entry) entries.push(entry);
   }
   return entries;
 }
@@ -524,24 +550,52 @@ export function buildBatchMediaOverrideCss(doc, targetWidthPx) {
 
 /**
  * Checks if an element is cleanly clipped or scrolled inside an ancestor whose own box fits within viewport bounds.
+ * Supports optional per-pass WeakMap caching (`options.cache`, storing whether a node or any of its ancestors clips
+ * within `bounds`) and `options.getRect` for O(1) amortized lookups in document-order scans.
  */
-export function isOverflowContainedByAncestor(el, bounds, getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null) {
+export function isOverflowContainedByAncestor(
+  el,
+  bounds,
+  getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
+  options = {}
+) {
   if (!el || !bounds || !getStyle) return false;
+  const cache = options && options.cache ? options.cache : null;
+  const getRect =
+    options && typeof options.getRect === "function"
+      ? options.getRect
+      : (node) => node.getBoundingClientRect();
+
+  const chain = [];
   let cur = el.parentElement;
+  let result = false;
+
   while (cur && cur.nodeType === 1) {
+    if (cache && cache.has(cur)) {
+      result = cache.get(cur);
+      break;
+    }
     const tag = cur.tagName.toLowerCase();
     if (tag === "html" || tag === "body") break;
+    chain.push(cur);
     const cs = getStyle(cur);
     const ovX = cs.overflowX || cs.overflow || "";
     if (ovX === "hidden" || ovX === "clip" || ovX === "auto" || ovX === "scroll") {
-      const pRect = cur.getBoundingClientRect();
+      const pRect = getRect(cur);
       if (pRect.left >= bounds.left - 1 && pRect.right <= bounds.right + 1) {
-        return true;
+        result = true;
+        break;
       }
     }
     cur = cur.parentElement;
   }
-  return false;
+
+  if (cache && chain.length > 0) {
+    for (let i = 0; i < chain.length; i += 1) {
+      cache.set(chain[i], result);
+    }
+  }
+  return result;
 }
 
 /**

@@ -3,18 +3,19 @@ import { isOverlayNode, quickLabel, cssPath } from "../core/dom.js";
 import { auditElement, groupAuditFindings } from "../core/color-a11y.js";
 import {
   BATCH_VIEWPORTS,
+  NON_VISUAL_AUDIT_TAGS,
   auditFocusOrderDescriptor,
   buildFocusStyleIndex,
   auditFocusVisibleElement,
   auditHeadingHierarchy,
-  extractHeadingEntries,
+  extractHeadingEntry,
   auditImageClsDescriptor,
   buildBatchMediaOverrideCss,
   isOverflowContainedByAncestor,
   pruneCascadeOverflowFindings,
   mergeBatchAuditFindings,
 } from "../core/audit-engine.js";
-import { createFrameScheduler } from "../core/raf.js";
+import { DEFAULT_SLICE_BUDGET_MS, runTimeSliced, yieldToFrame } from "../core/time-slice.js";
 
 const CHECK_TITLE_KEYS = {
   contrast: ["auditCheckContrast", "Low text contrast"],
@@ -55,9 +56,54 @@ function activeViewportBounds(explicitWidth) {
 export function createAuditDrawer(root, { store, t, actions }) {
   let drawerEl = null;
   let cancelToken = 0;
-  let scanScheduler = null;
+  let activeAbortController = null;
   let rescanRaf = 0;
   let activeBatchRestore = null;
+  let scanStats = { scanned: 0, total: 0, found: 0 };
+  let scanUi = {
+    mounted: false,
+    fillEl: null,
+    progressTextEl: null,
+    phaseEl: null,
+    metaEl: null,
+  };
+
+  function resetScanUiRefs() {
+    scanUi = {
+      mounted: false,
+      fillEl: null,
+      progressTextEl: null,
+      phaseEl: null,
+      metaEl: null,
+    };
+  }
+
+  function formatScanMeta() {
+    if (!scanStats.total) return "";
+    return `${scanStats.scanned.toLocaleString()} / ${scanStats.total.toLocaleString()} DOM`;
+  }
+
+  function updateScanningProgressUi(state) {
+    if (!drawerEl || !scanUi.mounted) return false;
+    const pct = Math.max(0, Math.min(100, Number(state.auditProgress) || 0));
+    if (scanUi.fillEl) {
+      scanUi.fillEl.style.width = `${pct}%`;
+    }
+    if (scanUi.progressTextEl) {
+      scanUi.progressTextEl.textContent = t("auditScanningProgress", "Scanning DOM… {p}%", { p: pct });
+    }
+    if (scanUi.phaseEl) {
+      const phaseText = state.auditPhase || "";
+      scanUi.phaseEl.textContent = phaseText;
+      scanUi.phaseEl.style.display = phaseText ? "" : "none";
+    }
+    if (scanUi.metaEl) {
+      const metaText = formatScanMeta();
+      scanUi.metaEl.textContent = metaText;
+      scanUi.metaEl.style.display = metaText ? "" : "none";
+    }
+    return true;
+  }
 
   function restoreBatchViewport() {
     if (typeof activeBatchRestore === "function") {
@@ -73,9 +119,13 @@ export function createAuditDrawer(root, { store, t, actions }) {
 
   function stopScan() {
     cancelToken += 1;
-    if (scanScheduler) {
-      scanScheduler.cancel();
-      scanScheduler = null;
+    if (activeAbortController) {
+      try {
+        activeAbortController.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      activeAbortController = null;
     }
     if (rescanRaf) {
       cancelAnimationFrame(rescanRaf);
@@ -89,6 +139,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
 
   function close() {
     stopScan();
+    resetScanUiRefs();
     if (drawerEl) {
       drawerEl.remove();
       drawerEl = null;
@@ -124,133 +175,172 @@ export function createAuditDrawer(root, { store, t, actions }) {
     };
   }
 
-  function scanPassAsync({ token, viewportBounds, progressStart = 0, progressEnd = 100, focusIndex }) {
-    return new Promise((resolve) => {
-      const allNodes = Array.from(document.body.querySelectorAll("*")).filter((node) => !isOverlayNode(node));
-      const total = Math.max(1, allNodes.length);
-      const collected = [];
+  async function scanPassAsync({ token, signal, viewportBounds, progressStart = 0, progressEnd = 100, focusIndex }) {
+    const rawNodes = document.body ? document.body.querySelectorAll("*") : [];
+    const total = Math.max(1, rawNodes.length);
+    const collected = [];
+    const headingEntries = [];
 
-      // Document-order heading hierarchy check
-      const headingEntries = extractHeadingEntries(allNodes, { quickLabel, cssPath });
-      const headingFindings = auditHeadingHierarchy(headingEntries);
-      for (const hf of headingFindings) {
-        collected.push(formatFinding(hf, hf.element));
+    // Per-pass WeakMap caches turn repeated ancestor walks & style/rect reads into O(1) lookups
+    const styleCache = new WeakMap();
+    const rectCache = new WeakMap();
+    const bgCache = new WeakMap();
+    const overflowContainCache = new WeakMap();
+
+    const cachedGetStyle = (el) => {
+      let cs = styleCache.get(el);
+      if (cs === undefined) {
+        cs = getComputedStyle(el);
+        styleCache.set(el, cs);
       }
+      return cs;
+    };
 
-      let cursor = 0;
-      let lastProgress = progressStart;
-      let lastProgressTs = null;
+    const cachedGetRect = (el) => {
+      let rect = rectCache.get(el);
+      if (rect === undefined) {
+        rect = el.getBoundingClientRect();
+        rectCache.set(el, rect);
+      }
+      return rect;
+    };
 
-      const scheduler = createFrameScheduler(step, 60);
-      scanScheduler = scheduler;
+    let lastProgress = progressStart;
+    let lastProgressTs = -Infinity;
+    scanStats = { scanned: 0, total: rawNodes.length, found: 0 };
 
-      function step(ts) {
-        if (token !== cancelToken) {
-          resolve(null);
-          return;
+    const result = await runTimeSliced({
+      items: rawNodes,
+      total: rawNodes.length,
+      budgetMs: DEFAULT_SLICE_BUDGET_MS,
+      minItemsPerSlice: 1,
+      checkInterval: 4,
+      signal,
+      shouldContinue: () => token === cancelToken,
+      processItem: (node) => {
+        if (!node || node.nodeType !== 1 || isOverlayNode(node)) return;
+        const tag = node.tagName.toLowerCase();
+        if (NON_VISUAL_AUDIT_TAGS.has(tag)) return;
+
+        const rect = cachedGetRect(node);
+        if (rect.width === 0 && rect.height === 0) return;
+
+        // Collect visible headings incrementally in document order (avoids upfront O(N) pass)
+        if ((tag.length === 2 && tag[0] === "h" && tag[1] >= "1" && tag[1] <= "6") || node.getAttribute("role") === "heading") {
+          const entry = extractHeadingEntry(node, { rect, quickLabel, cssPath });
+          if (entry) headingEntries.push(entry);
         }
-        const end = Math.min(allNodes.length, cursor + 45);
-        for (; cursor < end; cursor += 1) {
-          const node = allNodes[cursor];
-          const rect = node.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) continue;
 
-          const cs = getComputedStyle(node);
-          const tag = node.tagName.toLowerCase();
-          const contained = isOverflowContainedByAncestor(node, viewportBounds, getComputedStyle);
+        const cs = cachedGetStyle(node);
+        const contained = isOverflowContainedByAncestor(node, viewportBounds, cachedGetStyle, {
+          getRect: cachedGetRect,
+          cache: overflowContainCache,
+        });
 
-          // 1. Existing WCAG contrast, alt, accessible name, target size, viewport overflow, text clipping
-          const rows = auditElement(node, {
-            viewportBounds,
-            viewportWidth: viewportBounds.width,
-            overflowContained: contained,
+        // 1. Existing WCAG contrast, alt, accessible name, target size, viewport overflow, text clipping
+        const rows = auditElement(node, {
+          viewportBounds,
+          viewportWidth: viewportBounds.width,
+          overflowContained: contained,
+          computedStyle: cs,
+          rect,
+          getStyle: cachedGetStyle,
+          bgCache,
+        });
+        for (const r of rows) {
+          if (r.status === "pass") continue;
+          const extra =
+            r.check === "overflow"
+              ? {
+                  _overflowMeta: {
+                    minWidthPx: parseFloat(cs.minWidth) || 0,
+                    explicitWidthPx: node.style?.width ? parseFloat(cs.width) || 0 : 0,
+                    nowrap: cs.whiteSpace === "nowrap" || cs.whiteSpace === "pre",
+                    replacedMedia: /^(img|video|canvas|iframe|table|pre|svg)$/.test(tag),
+                    rectWidth: Math.round(rect.width),
+                    scrollWidth: Math.round(node.scrollWidth || 0),
+                    clientWidth: Math.round(node.clientWidth || 0),
+                  },
+                }
+              : {};
+          collected.push(formatFinding(r, node, extra));
+        }
+
+        // 2. Broken focus order (positive tabindex > 0)
+        if (node.hasAttribute("tabindex")) {
+          const fo = auditFocusOrderDescriptor({
+            tag,
+            hasHref: node.hasAttribute("href"),
+            inputType: node.getAttribute("type") || "",
+            hasTabIndex: true,
+            tabIndexAttr: node.getAttribute("tabindex"),
           });
-          for (const r of rows) {
-            if (r.status === "pass") continue;
-            const extra =
-              r.check === "overflow"
-                ? {
-                    _overflowMeta: {
-                      minWidthPx: parseFloat(cs.minWidth) || 0,
-                      explicitWidthPx: node.style?.width ? parseFloat(cs.width) || 0 : 0,
-                      nowrap: cs.whiteSpace === "nowrap" || cs.whiteSpace === "pre",
-                      replacedMedia: /^(img|video|canvas|iframe|table|pre|svg)$/.test(tag),
-                      rectWidth: Math.round(rect.width),
-                      scrollWidth: Math.round(node.scrollWidth || 0),
-                      clientWidth: Math.round(node.clientWidth || 0),
-                    },
-                  }
-                : {};
-            collected.push(formatFinding(r, node, extra));
-          }
-
-          // 2. Broken focus order (positive tabindex > 0)
-          if (node.hasAttribute("tabindex")) {
-            const fo = auditFocusOrderDescriptor({
-              tag,
-              hasHref: node.hasAttribute("href"),
-              inputType: node.getAttribute("type") || "",
-              hasTabIndex: true,
-              tabIndexAttr: node.getAttribute("tabindex"),
-            });
-            if (fo) collected.push(formatFinding(fo, node));
-          }
-
-          // 3. Missing :focus-visible indicator
-          const fv = auditFocusVisibleElement(node, focusIndex, cs);
-          if (fv) collected.push(formatFinding(fv, node));
-
-          // 4. Images without explicit width/height dimensions (CLS)
-          if (tag === "img") {
-            const clsFinding = auditImageClsDescriptor({
-              hasWidthAttr: node.hasAttribute("width"),
-              hasHeightAttr: node.hasAttribute("height"),
-              widthAttr: node.getAttribute("width"),
-              heightAttr: node.getAttribute("height"),
-              cssAspectRatio: cs.aspectRatio,
-              naturalWidth: node.naturalWidth,
-              naturalHeight: node.naturalHeight,
-              renderedWidth: rect.width,
-              renderedHeight: rect.height,
-              position: cs.position,
-            });
-            if (clsFinding) collected.push(formatFinding(clsFinding, node));
-          }
+          if (fo) collected.push(formatFinding(fo, node));
         }
 
-        const ratio = cursor / total;
+        // 3. Missing :focus-visible indicator
+        const fv = auditFocusVisibleElement(node, focusIndex, cs);
+        if (fv) collected.push(formatFinding(fv, node));
+
+        // 4. Images without explicit width/height dimensions (CLS)
+        if (tag === "img") {
+          const clsFinding = auditImageClsDescriptor({
+            hasWidthAttr: node.hasAttribute("width"),
+            hasHeightAttr: node.hasAttribute("height"),
+            widthAttr: node.getAttribute("width"),
+            heightAttr: node.getAttribute("height"),
+            cssAspectRatio: cs.aspectRatio,
+            naturalWidth: node.naturalWidth,
+            naturalHeight: node.naturalHeight,
+            renderedWidth: rect.width,
+            renderedHeight: rect.height,
+            position: cs.position,
+          });
+          if (clsFinding) collected.push(formatFinding(clsFinding, node));
+        }
+      },
+      onSlice: ({ processed, now }) => {
+        if (token !== cancelToken) return;
+        scanStats = { scanned: processed, total: rawNodes.length, found: collected.length };
+        const ratio = processed / total;
         const progress = Math.min(progressEnd, Math.round(progressStart + ratio * (progressEnd - progressStart)));
-        if (cursor < allNodes.length) {
-          if (progress !== lastProgress && (lastProgressTs === null || ts - lastProgressTs >= 50 || ts < lastProgressTs)) {
+        if (now - lastProgressTs >= 48 || processed >= rawNodes.length) {
+          lastProgressTs = now;
+          if (progress !== lastProgress) {
             lastProgress = progress;
-            lastProgressTs = ts;
             store.setState({ auditProgress: progress });
+          } else {
+            updateScanningProgressUi(store.getState());
           }
-          scheduler.schedule();
-        } else {
-          if (scanScheduler === scheduler) scanScheduler = null;
-          const rawOverflow = collected.filter((f) => f.check === "overflow");
-          const nonOverflow = collected.filter((f) => f.check !== "overflow");
-          const prunedOverflow = pruneCascadeOverflowFindings(rawOverflow, viewportBounds.width).map((f) => {
-            const cleaned = { ...f };
-            delete cleaned._overflowMeta;
-            return cleaned;
-          });
-          resolve([...nonOverflow, ...prunedOverflow]);
         }
-      }
-
-      scheduler.schedule();
+      },
     });
+
+    if (result.cancelled || token !== cancelToken) return null;
+
+    // Evaluate document-order heading hierarchy collected during the incremental pass
+    const headingFindings = auditHeadingHierarchy(headingEntries).map((hf) => formatFinding(hf, hf.element));
+
+    const rawOverflow = collected.filter((f) => f.check === "overflow");
+    const nonOverflow = collected.filter((f) => f.check !== "overflow");
+    const prunedOverflow = pruneCascadeOverflowFindings(rawOverflow, viewportBounds.width).map((f) => {
+      const cleaned = { ...f };
+      delete cleaned._overflowMeta;
+      return cleaned;
+    });
+    return [...headingFindings, ...nonOverflow, ...prunedOverflow];
   }
 
   async function runScan() {
     stopScan();
     const token = ++cancelToken;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    activeAbortController = controller;
+    const signal = controller ? controller.signal : null;
     const activeVp = store.getState().viewportWidth;
     const viewportBounds = activeViewportBounds(activeVp);
-    const focusIndex = buildFocusStyleIndex(document);
 
+    scanStats = { scanned: 0, total: 0, found: 0 };
     store.setState({
       auditMode: "single",
       auditBpFilter: "all",
@@ -261,14 +351,21 @@ export function createAuditDrawer(root, { store, t, actions }) {
       auditFindings: [],
     });
 
+    // Yield one frame before indexing styles & scanning so the drawer & Cancel button paint immediately
+    await yieldToFrame({ signal });
+    if (token !== cancelToken) return;
+
+    const focusIndex = buildFocusStyleIndex(document);
     const collected = await scanPassAsync({
       token,
+      signal,
       viewportBounds,
       progressStart: 0,
       progressEnd: 100,
       focusIndex,
     });
     if (token !== cancelToken || !collected) return;
+    if (activeAbortController === controller) activeAbortController = null;
 
     store.setState({
       auditScanning: false,
@@ -281,6 +378,9 @@ export function createAuditDrawer(root, { store, t, actions }) {
   async function runBatchScan() {
     stopScan();
     const token = ++cancelToken;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    activeAbortController = controller;
+    const signal = controller ? controller.signal : null;
     const docEl = document.documentElement;
     const saved = {
       width: docEl.style.width,
@@ -308,6 +408,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
       window.scrollTo(saved.scrollX, saved.scrollY);
     };
 
+    scanStats = { scanned: 0, total: 0, found: 0 };
     store.setState({
       auditMode: "batch",
       auditBpFilter: "all",
@@ -319,6 +420,9 @@ export function createAuditDrawer(root, { store, t, actions }) {
     });
 
     try {
+      await yieldToFrame({ signal });
+      if (token !== cancelToken) return;
+
       const focusIndex = buildFocusStyleIndex(document);
       const mobileVp = BATCH_VIEWPORTS[0];
       const desktopVp = BATCH_VIEWPORTS[1];
@@ -342,6 +446,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
       const mobileBounds = activeViewportBounds(mobileVp.width);
       const mobileFindings = await scanPassAsync({
         token,
+        signal,
         viewportBounds: mobileBounds,
         progressStart: 0,
         progressEnd: 50,
@@ -376,6 +481,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
       const desktopBounds = activeViewportBounds(desktopTargetWidth);
       const desktopFindings = await scanPassAsync({
         token,
+        signal,
         viewportBounds: desktopBounds,
         progressStart: 52,
         progressEnd: 100,
@@ -388,6 +494,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
       await waitFrames(1);
       if (token !== cancelToken) return;
 
+      if (activeAbortController === controller) activeAbortController = null;
       store.setState({
         auditScanning: false,
         auditProgress: 100,
@@ -397,6 +504,7 @@ export function createAuditDrawer(root, { store, t, actions }) {
         auditFindings: merged.findings,
       });
     } finally {
+      if (activeAbortController === controller) activeAbortController = null;
       restoreBatchViewport();
     }
   }
@@ -592,11 +700,13 @@ export function createAuditDrawer(root, { store, t, actions }) {
       ]),
     ]);
 
-    const progressBar = state.auditScanning
-      ? el("div", { class: "rl-progress-bar" }, [
-          el("div", { class: "rl-progress-fill", style: { width: `${state.auditProgress}%` } }),
-        ])
-      : null;
+    resetScanUiRefs();
+    let progressBar = null;
+    if (state.auditScanning) {
+      const fillEl = el("div", { class: "rl-progress-fill", style: { width: `${state.auditProgress}%` } });
+      scanUi.fillEl = fillEl;
+      progressBar = el("div", { class: "rl-progress-bar" }, [fillEl]);
+    }
 
     const counts = state.auditBatchCounts;
     const bpBar =
@@ -623,12 +733,26 @@ export function createAuditDrawer(root, { store, t, actions }) {
     const body = el("div", { class: "rl-drawer-body" });
 
     if (state.auditScanning) {
-      body.appendChild(
-        el("div", { class: "rl-empty-state" }, [
-          state.auditPhase ? el("div", { class: "rl-audit-phase", text: state.auditPhase }) : null,
-          el("div", { class: "rl-mono", text: t("auditScanningProgress", "Scanning DOM… {p}%", { p: state.auditProgress }) }),
-        ])
-      );
+      const phaseEl = el("div", {
+        class: "rl-audit-phase",
+        text: state.auditPhase || "",
+        style: { display: state.auditPhase ? "" : "none" },
+      });
+      const progressTextEl = el("div", {
+        class: "rl-mono",
+        text: t("auditScanningProgress", "Scanning DOM… {p}%", { p: state.auditProgress }),
+      });
+      const metaText = formatScanMeta();
+      const metaEl = el("div", {
+        class: "rl-mono",
+        style: { fontSize: "11px", color: "var(--rl-text-dim)", display: metaText ? "" : "none" },
+        text: metaText,
+      });
+      scanUi.phaseEl = phaseEl;
+      scanUi.progressTextEl = progressTextEl;
+      scanUi.metaEl = metaEl;
+      scanUi.mounted = true;
+      body.appendChild(el("div", { class: "rl-empty-state" }, [phaseEl, progressTextEl, metaEl]));
     } else if (!visible.length) {
       body.appendChild(
         el("div", { class: "rl-empty-state" }, [
@@ -739,6 +863,16 @@ export function createAuditDrawer(root, { store, t, actions }) {
       render();
       runScan();
       return;
+    }
+    // Fast-path in-place update during incremental scanning so the Cancel button & header are never torn down
+    if (
+      st.mode === "audit" &&
+      !st.minimized &&
+      st.auditScanning &&
+      scanUi.mounted &&
+      changed.every((k) => k === "auditProgress" || k === "auditPhase")
+    ) {
+      if (updateScanningProgressUi(st)) return;
     }
     if (
       changed.some((k) =>
