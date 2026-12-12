@@ -290,11 +290,23 @@ export function imageScaleNote(natural, rendered) {
   return null;
 }
 
-export function overflowWidth(rect, viewportWidth) {
-  if (!rect || !Number.isFinite(viewportWidth) || viewportWidth <= 0) return null;
-  const right = Number(rect.right ?? rect.left + rect.width);
+export function overflowWidth(rect, viewportOrBounds) {
+  if (!rect) return null;
+  let boundsLeft = 0;
+  let boundsRight = 0;
+  if (typeof viewportOrBounds === "object" && viewportOrBounds !== null) {
+    boundsLeft = Number(viewportOrBounds.left ?? 0);
+    boundsRight = Number(viewportOrBounds.right ?? (boundsLeft + Number(viewportOrBounds.width ?? 0)));
+  } else {
+    boundsRight = Number(viewportOrBounds);
+  }
+  if (!Number.isFinite(boundsRight) || boundsRight <= boundsLeft) return null;
+  const left = Number(rect.left ?? 0);
+  const right = Number(rect.right ?? left + rect.width);
   if (!Number.isFinite(right)) return null;
-  const excess = Math.round(right - viewportWidth);
+  const rightExcess = Math.round(right - boundsRight);
+  const leftExcess = Math.round(boundsLeft - left);
+  const excess = Math.max(rightExcess, leftExcess);
   return excess > 1 ? excess : null;
 }
 
@@ -349,7 +361,28 @@ export function applyAuditFixLive(target, fix, getStyle = typeof getComputedStyl
   const edits = {};
   const undoSteps = [];
 
-  if (fix.attr && typeof fix.attr.name === "string") {
+  if (fix.removeAttr && typeof fix.removeAttr === "string") {
+    const name = fix.removeAttr;
+    const had = typeof target.hasAttribute === "function" ? target.hasAttribute(name) : false;
+    const prev = typeof target.getAttribute === "function" ? target.getAttribute(name) : null;
+    if (typeof target.removeAttribute === "function") target.removeAttribute(name);
+    changes.push({ prop: `[${name}]`, before: fix.before || prev || "(set)", after: "(removed)" });
+    undoSteps.push(() => {
+      if (had && prev !== null && typeof target.setAttribute === "function") target.setAttribute(name, prev);
+    });
+  } else if (fix.attrs && typeof fix.attrs === "object") {
+    for (const [name, rawVal] of Object.entries(fix.attrs)) {
+      const value = String(rawVal);
+      const had = typeof target.hasAttribute === "function" ? target.hasAttribute(name) : false;
+      const prev = typeof target.getAttribute === "function" ? target.getAttribute(name) : null;
+      if (typeof target.setAttribute === "function") target.setAttribute(name, value);
+      changes.push({ prop: `[${name}]`, before: prev || "(missing)", after: value });
+      undoSteps.push(() => {
+        if (had && prev !== null) target.setAttribute(name, prev);
+        else target.removeAttribute(name);
+      });
+    }
+  } else if (fix.attr && typeof fix.attr.name === "string") {
     const { name, value } = fix.attr;
     const had = typeof target.hasAttribute === "function" ? target.hasAttribute(name) : false;
     const prev = typeof target.getAttribute === "function" ? target.getAttribute(name) : null;
@@ -371,9 +404,10 @@ export function applyAuditFixLive(target, fix, getStyle = typeof getComputedStyl
     });
   }
 
+  const hasAttrOnlyFix = Boolean(fix.removeAttr || fix.attrs || fix.attr || fix.prop === "alt" || fix.prop === "aria-label");
   const cssMap = fix.css && typeof fix.css === "object"
     ? fix.css
-    : (!fix.attr && fix.prop && fix.prop !== "alt" && fix.prop !== "aria-label" ? { [fix.prop]: fix.after } : null);
+    : (!hasAttrOnlyFix && fix.prop ? { [fix.prop]: fix.after } : null);
 
   if (cssMap && target.style) {
     const cs = getStyle ? getStyle(target) : null;
@@ -466,23 +500,45 @@ export function auditElement(el, options = {}) {
   // 3. Interactive accessible name & touch target size
   const interactive = /^(button|a|input|select|textarea|summary)$/.test(tag) || el.getAttribute("role") === "button";
   if (interactive) {
+    const labelledById = String(el.getAttribute("aria-labelledby") || "").trim();
+    let labelledByText = "";
+    if (labelledById && el.ownerDocument && typeof el.ownerDocument.getElementById === "function") {
+      labelledByText = labelledById
+        .split(/\s+/)
+        .map((id) => el.ownerDocument.getElementById(id)?.textContent || "")
+        .join(" ")
+        .trim();
+    }
+    const imgAltText =
+      typeof el.querySelector === "function"
+        ? String(el.querySelector("img[alt]")?.getAttribute("alt") || el.querySelector("svg > title")?.textContent || "").trim()
+        : "";
+    const inputValue = tag === "input" && /^(button|submit|reset)$/i.test(el.getAttribute("type") || "")
+      ? String(el.getAttribute("value") || "")
+      : "";
     const name = (
       el.getAttribute("aria-label") ||
+      labelledByText ||
       el.innerText ||
+      imgAltText ||
+      inputValue ||
       el.getAttribute("title") ||
       el.getAttribute("placeholder") ||
       ""
     ).trim();
-    const suggestedName = tag === "a" ? "Open link" : tag === "input" ? "Text input" : "Action button";
+    const rawHint = String(el.getAttribute("data-testid") || el.id || "").replace(/^qa-/, "").replace(/[-_]+/g, " ").trim();
+    const suggestedName = rawHint
+      ? rawHint[0].toUpperCase() + rawHint.slice(1)
+      : tag === "a" ? "Open link" : tag === "input" ? "Text input" : "Action button";
     rows.push({
       check: "name",
       status: name.length > 0 ? "pass" : "fail",
-      value: name ? name.slice(0, 28) : "empty",
+      value: name ? name.slice(0, 28) : "no aria-label",
       fix: name.length === 0
         ? {
             check: "name",
             prop: "aria-label",
-            before: "(empty)",
+            before: "(missing aria-label)",
             after: suggestedName,
             attr: { name: "aria-label", value: suggestedName },
             summary: `aria-label="${suggestedName}"`,
@@ -500,10 +556,10 @@ export function auditElement(el, options = {}) {
     });
   }
 
-  // 4. Horizontal viewport overflow
-  const vw = options.viewportWidth ?? (typeof window !== "undefined" ? window.innerWidth : 0);
-  const excess = overflowWidth(rect, vw);
-  if (excess !== null && rect.width > 0 && rect.height > 0) {
+  // 4. Horizontal viewport overflow (supports both full viewportWidth and constrained container bounds)
+  const vpTarget = options.viewportBounds ?? options.viewportWidth ?? (typeof window !== "undefined" ? window.innerWidth : 0);
+  const excess = overflowWidth(rect, vpTarget);
+  if (excess !== null && rect.width > 0 && rect.height > 0 && !options.overflowContained) {
     rows.push({
       check: "overflow",
       status: "fail",
@@ -546,7 +602,19 @@ export function auditElement(el, options = {}) {
 }
 
 export function groupAuditFindings(findings) {
-  const order = ["contrast", "alt", "name", "targetSize", "overflow", "textClipping", "role"];
+  const order = [
+    "contrast",
+    "focusOrder",
+    "focusVisible",
+    "headingOrder",
+    "imageCls",
+    "alt",
+    "name",
+    "targetSize",
+    "overflow",
+    "textClipping",
+    "role",
+  ];
   const map = new Map();
   for (const item of findings) {
     if (!item || !item.check) continue;

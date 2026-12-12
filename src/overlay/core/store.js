@@ -160,6 +160,10 @@ export function createStore(initial = {}) {
     selectedPinId: null,
     hoveredPinId: null,
     auditFilter: "all",
+    auditMode: "single", // single | batch
+    auditBpFilter: "all", // all | mobile | desktop | both
+    auditBatchCounts: null,
+    auditPhase: "",
     auditScanning: false,
     auditProgress: 0,
     auditFindings: [],

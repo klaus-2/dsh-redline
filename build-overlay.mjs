@@ -13,6 +13,7 @@ const MODULES = [
   "core/dom.js",
   "core/geometry.js",
   "core/color-a11y.js",
+  "core/audit-engine.js",
   "core/css-engine.js",
   "core/workbench-engine.js",
   "core/state-simulator.js",

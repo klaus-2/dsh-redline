@@ -745,6 +745,66 @@
     border: 1px solid var(--line-hair);
     display: block;
   }
+  .qa-action-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .qa-pill-btn {
+    height: 40px;
+    padding: 0 13px;
+    border-radius: 9px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-subtle);
+    color: var(--ink-primary);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  /* Intentional missing :focus-visible target for A11y Audit demo */
+  .qa-no-focus-btn:focus,
+  .qa-no-focus-btn:focus-visible {
+    outline: none;
+  }
+  /* Intentional unlabeled icon-only button for A11y Audit demo */
+  .qa-icon-action {
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-subtle);
+    color: var(--ink-primary);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .qa-skip-heading {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+  /* Fits cleanly on Desktop 1440px, overflows horizontally at Mobile 390px */
+  .qa-mobile-ribbon {
+    width: 440px;
+    min-width: 440px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line-strong);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    white-space: nowrap;
+  }
 
   /* Keyboard Reference Grid */
   .keys-strip {
@@ -1142,7 +1202,7 @@
   <section id="a11y-lab">
     <div class="section-head">
       <h2>Live A11y &amp; WCAG Reflow Lab</h2>
-      <p>Open A11y Audit (A) or States &amp; WCAG (S) to detect low contrast, missing alt text, tap targets, and WCAG 1.4.4 / 1.4.12 text clipping.</p>
+      <p>Open A11y Audit (A) or run Batch 390 + 1440 to detect contrast, focus order, :focus-visible, heading skips, CLS images, unlabeled icon buttons, and 390px mobile overflow.</p>
     </div>
 
     <div class="qa-grid">
@@ -1154,12 +1214,33 @@
       </div>
 
       <div class="qa-card">
-        <h3>Missing Image Alt Text</h3>
+        <h3>Missing Alt &amp; CLS Dimensions</h3>
         <img
           id="qa-alt-target"
           class="qa-preview-img"
-          src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 120'%3E%3Crect width='400' height='120' fill='%2317191f'/%3E%3Ccircle cx='70' cy='60' r='28' fill='%23f04d3a'/%3E%3Crect x='122' y='40' width='190' height='14' rx='4' fill='%23f3f2ee'/%3E%3Crect x='122' y='66' width='130' height='10' rx='4' fill='%236d7382'/%3E%3C/svg%3E"
+          src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='120' viewBox='0 0 400 120'%3E%3Crect width='400' height='120' fill='%2317191f'/%3E%3Ccircle cx='70' cy='60' r='28' fill='%23f04d3a'/%3E%3Crect x='122' y='40' width='190' height='14' rx='4' fill='%23f3f2ee'/%3E%3Crect x='122' y='66' width='130' height='10' rx='4' fill='%236d7382'/%3E%3C/svg%3E"
         >
+      </div>
+
+      <div class="qa-card">
+        <h3>Focus Order &amp; :focus-visible</h3>
+        <div class="qa-action-row">
+          <button class="qa-pill-btn" id="qa-tabindex-btn" type="button" tabindex="5">tabindex="5" Action</button>
+          <button class="qa-pill-btn qa-no-focus-btn" id="qa-no-focus-btn" type="button">Outline None</button>
+        </div>
+      </div>
+
+      <div class="qa-card">
+        <h3>Heading Skip &amp; Unlabeled Icon Button</h3>
+        <h5 class="qa-skip-heading" id="qa-heading-skip">Skipped from h3 → h5 (missing h4)</h5>
+        <div class="qa-action-row">
+          <button class="qa-icon-action" id="qa-unlabeled-icon-btn" data-testid="share-report-btn" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/>
+            </svg>
+          </button>
+          <span style="font-size: 13px; color: var(--ink-secondary);">Icon-only button missing aria-label.</span>
+        </div>
       </div>
 
       <div class="qa-card">
@@ -1167,6 +1248,14 @@
         <div style="display: flex; align-items: center; gap: 12px;">
           <button class="qa-tiny-btn" id="qa-target-btn" type="button" aria-label="Compact info action">i</button>
           <span style="font-size: 13px; color: var(--ink-secondary);">24×24px control below 44px touch guideline.</span>
+        </div>
+      </div>
+
+      <div class="qa-card">
+        <h3>Mobile 390px Horizontal Overflow</h3>
+        <div class="qa-mobile-ribbon" id="qa-mobile-overflow-ribbon" data-testid="mobile-overflow-ribbon">
+          <span>Fixed 440px bar · clean on 1440px</span>
+          <span>+50px @ 390px</span>
         </div>
       </div>
 
