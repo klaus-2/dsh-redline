@@ -19,6 +19,7 @@ const MODULES = [
   "core/state-simulator.js",
   "core/draw-snap.js",
   "core/draw-engine.js",
+  "core/native-capture.js",
   "core/capture.js",
   "core/repro-recorder.js",
   "core/baseline-diff.js",

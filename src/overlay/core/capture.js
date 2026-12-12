@@ -1,5 +1,6 @@
 import { isOverlayNode } from "./dom.js";
 import { applyRedactionsToCanvas } from "./draw-snap.js";
+import { captureNativeFrame, clampViewportClipRect } from "./native-capture.js";
 
 export const CAPTURE_PRESETS = Object.freeze({
   fast: { name: "fast", scale: 1, quality: 0.72, maxEdge: 900 },
@@ -414,6 +415,55 @@ export function resolveHtml2CanvasTargetRect(elOrElements, rawRect, scrollX = 0,
   return { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height, scrollX, scrollY };
 }
 
+async function cropNativeImageToViewportRect(dataUrl, clipRect, viewport, preset) {
+  if (!dataUrl || typeof globalThis.document === "undefined") return null;
+  const img = await loadImageElement(dataUrl);
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+  if (natW <= 0 || natH <= 0) return null;
+
+  const vw = Math.max(1, Number(viewport?.width) || natW);
+  const vh = Math.max(1, Number(viewport?.height) || natH);
+  const scaleX = natW / vw;
+  const scaleY = natH / vh;
+  const sx = Math.max(0, Math.min(natW - 1, Math.floor(clipRect.x * scaleX)));
+  const sy = Math.max(0, Math.min(natH - 1, Math.floor(clipRect.y * scaleY)));
+  const sw = Math.max(1, Math.min(natW - sx, Math.ceil(clipRect.width * scaleX)));
+  const sh = Math.max(1, Math.min(natH - sy, Math.ceil(clipRect.height * scaleY)));
+
+  const downscale = shrinkScale(sw, sh, preset.maxEdge);
+  const dw = Math.max(1, Math.round(sw * downscale));
+  const dh = Math.max(1, Math.round(sh * downscale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = dw;
+  canvas.height = dh;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  const croppedUrl = canvas.toDataURL("image/jpeg", preset.quality);
+  const thumbUrl = await shrinkShot(croppedUrl, SHOT_THUMB_EDGE, 0.78);
+  return { dataUrl: croppedUrl, thumbUrl };
+}
+
+async function renderDataUrlToCanvas(dataUrl, maxEdge = 0) {
+  if (!dataUrl || typeof globalThis.document === "undefined") return null;
+  const img = await loadImageElement(dataUrl);
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+  if (natW <= 0 || natH <= 0) return null;
+  const scale = maxEdge > 0 ? shrinkScale(natW, natH, maxEdge) : 1;
+  const w = Math.max(1, Math.round(natW * scale));
+  const h = Math.max(1, Math.round(natH * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas;
+}
+
 export async function captureElementCrop(elOrElements, options = {}) {
   if (!elOrElements || typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") return null;
   const preset = capturePresetOf(options.preset || "balanced");
@@ -423,9 +473,6 @@ export async function captureElementCrop(elOrElements, options = {}) {
 
   const rawRect = computeElementGroupRect(elOrElements);
   if (!rawRect) return null;
-
-  const h2c = await loadHtml2Canvas(apiBase);
-  if (!h2c) return null;
 
   const docEl = document.documentElement;
   const body = document.body;
@@ -464,6 +511,94 @@ export async function captureElementCrop(elOrElements, options = {}) {
     h: Math.max(1, Math.round(rawRect.height)),
     padding: bounds.padding,
   };
+
+  // Tier 1 / Tier 2: Native capture via Electron bridge, CDP, or active Screen Capture
+  const intersectsViewport =
+    rawRect.right > 0 &&
+    rawRect.left < viewport.width &&
+    rawRect.bottom > 0 &&
+    rawRect.top < viewport.height;
+
+  if (intersectsViewport && !options.forceHtml2Canvas) {
+    const baseClip =
+      options.matchBaseline &&
+      Number.isFinite(options.matchBaseline.offsetX) &&
+      Number.isFinite(options.matchBaseline.offsetY) &&
+      Number.isFinite(options.matchBaseline.width) &&
+      Number.isFinite(options.matchBaseline.height)
+        ? {
+            x: rawRect.left - options.matchBaseline.offsetX,
+            y: rawRect.top - options.matchBaseline.offsetY,
+            width: options.matchBaseline.width,
+            height: options.matchBaseline.height,
+          }
+        : {
+            x: rawRect.left - bounds.padding,
+            y: rawRect.top - bounds.padding,
+            width: rawRect.width + bounds.padding * 2,
+            height: rawRect.height + bounds.padding * 2,
+          };
+
+    const nativeClip = clampViewportClipRect(baseClip, {
+      width: viewport.width,
+      height: viewport.height,
+    });
+
+    if (nativeClip) {
+      const native = await captureNativeFrame({
+        rect: nativeClip,
+        viewport: {
+          width: viewport.width,
+          height: viewport.height,
+          dpr: Math.min(preset.scale, window.devicePixelRatio || 1.5),
+        },
+        quality: preset.quality,
+        timeoutMs: Math.min(timeoutMs, 5000),
+      });
+      if (native && native.dataUrl) {
+        try {
+          let dataUrl = "";
+          let thumbUrl = "";
+          if (native.clipped) {
+            dataUrl = await shrinkShot(native.dataUrl, preset.maxEdge, preset.quality);
+            thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
+          } else {
+            const cropped = await cropNativeImageToViewportRect(
+              native.dataUrl,
+              nativeClip,
+              viewport,
+              preset
+            );
+            if (cropped) {
+              dataUrl = cropped.dataUrl;
+              thumbUrl = cropped.thumbUrl;
+            }
+          }
+          if (dataUrl) {
+            return {
+              dataUrl,
+              thumbUrl,
+              width: nativeClip.width,
+              height: nativeClip.height,
+              offsetX: Math.max(0, Math.round(rawRect.left - nativeClip.x)),
+              offsetY: Math.max(0, Math.round(rawRect.top - nativeClip.y)),
+              elWidth: Math.max(1, Math.round(rawRect.width)),
+              elHeight: Math.max(1, Math.round(rawRect.height)),
+              padding: bounds.padding,
+              viewportRect: bounds.viewportRect,
+              engine: native.engine,
+            };
+          }
+        } catch {
+          // Fall through cleanly to html2canvas fallback
+        }
+      }
+    }
+  }
+
+  // Tier 3: html2canvas fallback (lazy-loaded only when native engines are unavailable)
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
 
   const resolvedBg = resolvePageBackgroundColor();
   const rootTarget = docEl || body;
@@ -505,6 +640,7 @@ export async function captureElementCrop(elOrElements, options = {}) {
       elHeight: bounds.elHeight,
       padding: bounds.padding,
       viewportRect: bounds.viewportRect,
+      engine: "html2canvas",
     };
   } catch {
     return null;
@@ -548,14 +684,44 @@ export async function captureViewportShot(options = {}) {
   const apiBase = options.apiBase || "";
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
 
-  const h2c = await loadHtml2Canvas(apiBase);
-  if (!h2c) return null;
-
   const width = window.innerWidth;
   const height = window.innerHeight;
   const scrollX = window.scrollX || 0;
   const scrollY = window.scrollY || 0;
   if (width <= 0 || height <= 0) return null;
+
+  if (!options.forceHtml2Canvas) {
+    const native = await captureNativeFrame({
+      rect: null,
+      viewport: {
+        width,
+        height,
+        dpr: Math.min(preset.scale, window.devicePixelRatio || 1.5),
+      },
+      quality: preset.quality,
+      timeoutMs: Math.min(timeoutMs, 5000),
+    });
+    if (native && native.dataUrl) {
+      try {
+        let raw = native.dataUrl;
+        if (Array.isArray(options.redactions) && options.redactions.length > 0) {
+          const canvas = await renderDataUrlToCanvas(native.dataUrl, preset.maxEdge);
+          if (canvas) {
+            applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
+            raw = canvas.toDataURL("image/jpeg", preset.quality);
+          }
+        }
+        const dataUrl = await shrinkShot(raw, preset.maxEdge, preset.quality);
+        const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
+        return { dataUrl, thumbUrl, width, height, engine: native.engine };
+      } catch {
+        // Fall through to html2canvas
+      }
+    }
+  }
+
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
 
   const rootTarget = document.documentElement || document.body;
   const renderTask = h2c(rootTarget, {
@@ -587,7 +753,7 @@ export async function captureViewportShot(options = {}) {
     const raw = canvas.toDataURL("image/jpeg", preset.quality);
     const dataUrl = await shrinkShot(raw, preset.maxEdge, preset.quality);
     const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
-    return { dataUrl, thumbUrl, width, height };
+    return { dataUrl, thumbUrl, width, height, engine: "html2canvas" };
   } catch {
     return null;
   }
@@ -599,39 +765,13 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
   const apiBase = options.apiBase || "";
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
 
-  const h2c = await loadHtml2Canvas(apiBase);
-  if (!h2c) return null;
-
   const width = window.innerWidth;
   const height = window.innerHeight;
   const scrollX = window.scrollX || 0;
   const scrollY = window.scrollY || 0;
   if (width <= 0 || height <= 0) return null;
 
-  const rootTarget = document.documentElement || document.body;
-  const renderTask = h2c(rootTarget, {
-    x: scrollX,
-    y: scrollY,
-    width,
-    height,
-    windowWidth: width,
-    windowHeight: height,
-    scrollX: 0,
-    scrollY: 0,
-    scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
-    useCORS: true,
-    allowTaint: false,
-    logging: false,
-    backgroundColor: resolvePageBackgroundColor(),
-    onclone: sanitizeClonedDocumentForHtml2Canvas,
-    ignoreElements: (node) => isOverlayNode(node),
-  });
-
-  const outcome = await runRenderTask(renderTask, timeoutMs);
-  if (outcome.status !== "ok" || !outcome.value) return null;
-
-  try {
-    const canvas = outcome.value;
+  const compositeSketchAndExport = async (canvas, engine) => {
     if (Array.isArray(options.redactions) && options.redactions.length > 0 && width > 0) {
       applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
     }
@@ -647,7 +787,59 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
     const raw = canvas.toDataURL("image/jpeg", preset.quality);
     const dataUrl = await shrinkShot(raw, preset.maxEdge, preset.quality);
     const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
-    return { dataUrl, thumbUrl, width, height };
+    return { dataUrl, thumbUrl, width, height, engine };
+  };
+
+  if (!options.forceHtml2Canvas) {
+    const native = await captureNativeFrame({
+      rect: null,
+      viewport: {
+        width,
+        height,
+        dpr: Math.min(preset.scale, window.devicePixelRatio || 1.5),
+      },
+      quality: preset.quality,
+      timeoutMs: Math.min(timeoutMs, 5000),
+    });
+    if (native && native.dataUrl) {
+      try {
+        const canvas = await renderDataUrlToCanvas(native.dataUrl, preset.maxEdge);
+        if (canvas) {
+          return await compositeSketchAndExport(canvas, native.engine);
+        }
+      } catch {
+        // Fall through to html2canvas
+      }
+    }
+  }
+
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
+
+  const rootTarget = document.documentElement || document.body;
+  const renderTask = h2c(rootTarget, {
+    x: scrollX,
+    y: scrollY,
+    width,
+    height,
+    windowWidth: width,
+    windowHeight: height,
+    scrollX: 0,
+    scrollY: 0,
+    scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
+    useCORS: true,
+    allowTaint: false,
+    logging: false,
+    backgroundColor: resolvePageBackgroundColor(),
+    onclone: sanitizeClonedDocumentForHtml2Canvas,
+    ignoreElements: (node) => isOverlayNode(node),
+  });
+
+  const outcome = await runRenderTask(renderTask, timeoutMs);
+  if (outcome.status !== "ok" || !outcome.value) return null;
+
+  try {
+    return await compositeSketchAndExport(outcome.value, "html2canvas");
   } catch {
     return null;
   }
@@ -657,14 +849,49 @@ export async function captureViewportBackdrop(options = {}) {
   if (typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") return null;
   const apiBase = options.apiBase || "";
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4500;
-  const h2c = await loadHtml2Canvas(apiBase);
-  if (!h2c) return null;
 
   const width = window.innerWidth;
   const height = window.innerHeight;
   const scrollX = window.scrollX || 0;
   const scrollY = window.scrollY || 0;
   if (width <= 0 || height <= 0) return null;
+
+  const targetScale = Number.isFinite(options.scale) ? options.scale : 0.35;
+
+  if (!options.forceHtml2Canvas) {
+    const native = await captureNativeFrame({
+      rect: null,
+      viewport: { width, height, dpr: 1 },
+      quality: 0.78,
+      timeoutMs: Math.min(timeoutMs, 2500),
+    });
+    if (native && native.dataUrl) {
+      try {
+        const img = await loadImageElement(native.dataUrl);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width * targetScale));
+        canvas.height = Math.max(1, Math.round(height * targetScale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return {
+            canvas,
+            scrollX,
+            scrollY,
+            width,
+            height,
+            scale: canvas.width / width,
+            engine: native.engine,
+          };
+        }
+      } catch {
+        // Fall through to html2canvas
+      }
+    }
+  }
+
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
 
   const resolvedBg = (() => {
     try {
@@ -677,7 +904,6 @@ export async function captureViewportBackdrop(options = {}) {
     return "#ffffff";
   })();
 
-  const targetScale = Number.isFinite(options.scale) ? options.scale : 0.35;
   const renderTask = h2c(document.body, {
     x: scrollX,
     y: scrollY,
@@ -705,6 +931,7 @@ export async function captureViewportBackdrop(options = {}) {
     width,
     height,
     scale: canvas.width / width,
+    engine: "html2canvas",
   };
 }
 

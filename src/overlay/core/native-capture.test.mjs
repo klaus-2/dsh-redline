@@ -1,0 +1,329 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  clampViewportClipRect,
+  captureNativeFrame,
+  attachScreenCaptureStream,
+  hasActiveScreenCapture,
+  stopScreenCapture,
+  getNativeCaptureInfo,
+  resetNativeCaptureState,
+} from "./native-capture.js";
+import { captureElementCrop, captureViewportWithSketch, captureViewportBackdrop } from "./capture.js";
+
+const FAKE_JPEG = "data:image/jpeg;base64,RkFLRV9OQVRJVkVfSlBFRw==";
+
+function installMockDom({ hostVisibility = "", bridgeSend = null, bridgeMode = "direct", html2canvasImpl = null } = {}) {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevImage = globalThis.Image;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevImageCapture = globalThis.ImageCapture;
+
+  const hostNode = {
+    id: "dsh-redline-host",
+    style: { visibility: hostVisibility },
+  };
+  const visibilityLog = [];
+  const origStyle = hostNode.style;
+  hostNode.style = new Proxy(origStyle, {
+    set(target, prop, value) {
+      if (prop === "visibility") visibilityLog.push(value);
+      target[prop] = value;
+      return true;
+    },
+  });
+
+  const createdCanvases = [];
+  const makeCanvas = () => {
+    const drawCalls = [];
+    const canvas = {
+      width: 0,
+      height: 0,
+      drawCalls,
+      getContext() {
+        return {
+          drawImage(...args) {
+            drawCalls.push(args);
+          },
+          getImageData() {
+            return { data: new Uint8ClampedArray(16) };
+          },
+          putImageData() {},
+          fillRect() {},
+          strokeRect() {},
+        };
+      },
+      toDataURL(type) {
+        return `data:${type || "image/jpeg"};base64,Q0FOVkFTX09VVA==`;
+      },
+    };
+    createdCanvases.push(canvas);
+    return canvas;
+  };
+
+  class MockImage {
+    set src(val) {
+      this._src = val;
+      this.naturalWidth = 1440;
+      this.naturalHeight = 900;
+      this.width = 1440;
+      this.height = 900;
+      queueMicrotask(() => {
+        if (typeof this.onload === "function") this.onload();
+      });
+    }
+    get src() {
+      return this._src;
+    }
+  }
+
+  globalThis.Image = MockImage;
+  globalThis.requestAnimationFrame = (cb) => {
+    queueMicrotask(() => cb(Date.now()));
+    return 1;
+  };
+  globalThis.document = {
+    documentElement: { scrollWidth: 1440, scrollHeight: 2000 },
+    body: { scrollWidth: 1440, scrollHeight: 2000 },
+    getElementById(id) {
+      return id === "dsh-redline-host" ? hostNode : null;
+    },
+    createElement(tag) {
+      if (tag === "canvas") return makeCanvas();
+      if (tag === "video") {
+        return {
+          muted: false,
+          playsInline: false,
+          srcObject: null,
+          videoWidth: 1440,
+          videoHeight: 900,
+          async play() {},
+          pause() {},
+        };
+      }
+      return { style: {} };
+    },
+  };
+  globalThis.window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    scrollX: 0,
+    scrollY: 0,
+    devicePixelRatio: 2,
+    location: { href: "http://127.0.0.1:3000/demo" },
+    getComputedStyle() {
+      return { position: "static", backgroundColor: "rgb(255, 255, 255)" };
+    },
+    __LR_BRIDGE__: bridgeSend ? { mode: bridgeMode, send: bridgeSend } : undefined,
+    html2canvas: html2canvasImpl || undefined,
+  };
+
+  return {
+    hostNode,
+    visibilityLog,
+    createdCanvases,
+    restore() {
+      resetNativeCaptureState();
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.Image = prevImage;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.ImageCapture = prevImageCapture;
+    },
+  };
+}
+
+test("clampViewportClipRect clamps padding boxes inside viewport and rejects off-screen rects", () => {
+  assert.deepEqual(
+    clampViewportClipRect({ x: -30, y: 100, width: 200, height: 150 }, { width: 1280, height: 800 }),
+    { x: 0, y: 100, width: 170, height: 150 }
+  );
+  assert.equal(
+    clampViewportClipRect({ x: 1400, y: 100, width: 120, height: 80 }, { width: 1280, height: 800 }),
+    null
+  );
+});
+
+test("captureNativeFrame hides overlay host during bridge capture, restores visibility, and caches unavailable probes", async () => {
+  resetNativeCaptureState();
+  const bridgeCalls = [];
+  const env = installMockDom({
+    bridgeSend: async (type, payload) => {
+      bridgeCalls.push({ type, payload });
+      assert.equal(env.hostNode.style.visibility, "hidden", "overlay host must be hidden while native frame is captured");
+      return { ok: true, engine: "electron-capture-page", dataUrl: FAKE_JPEG, clipped: true, width: 320, height: 180 };
+    },
+  });
+
+  try {
+    const res = await captureNativeFrame({
+      rect: { x: 100, y: 120, width: 320, height: 180 },
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      quality: 0.85,
+    });
+    assert.equal(res.engine, "electron-capture-page");
+    assert.equal(res.clipped, true);
+    assert.equal(res.dataUrl, FAKE_JPEG);
+    assert.equal(env.hostNode.style.visibility, "", "overlay host visibility must be restored after capture");
+    assert.deepEqual(env.visibilityLog, ["hidden", ""]);
+    assert.equal(bridgeCalls.length, 1);
+    assert.equal(bridgeCalls[0].type, "capture.viewport");
+    assert.equal(getNativeCaptureInfo().lastEngine, "electron-capture-page");
+  } finally {
+    env.restore();
+  }
+});
+
+test("captureElementCrop, captureViewportWithSketch, and captureViewportBackdrop bypass html2canvas when native bridge succeeds", async () => {
+  resetNativeCaptureState();
+  let h2cCalled = false;
+  const env = installMockDom({
+    bridgeSend: async (type, payload) => {
+      assert.equal(type, "capture.viewport");
+      return {
+        ok: true,
+        engine: "cdp",
+        dataUrl: FAKE_JPEG,
+        clipped: Boolean(payload.rect),
+        width: payload.rect ? payload.rect.width : 1440,
+        height: payload.rect ? payload.rect.height : 900,
+      };
+    },
+    html2canvasImpl: async () => {
+      h2cCalled = true;
+      throw new Error("html2canvas must NOT be called when native capture succeeds");
+    },
+  });
+
+  try {
+    const el = {
+      nodeType: 1,
+      parentElement: null,
+      getBoundingClientRect: () => ({ left: 200, top: 150, right: 440, bottom: 230, width: 240, height: 80 }),
+    };
+    const crop = await captureElementCrop(el, { padding: 40 });
+    assert.ok(crop);
+    assert.equal(crop.engine, "cdp");
+    assert.equal(crop.offsetX, 40);
+    assert.equal(crop.offsetY, 40);
+    assert.equal(crop.elWidth, 240);
+    assert.equal(crop.elHeight, 80);
+    assert.equal(h2cCalled, false);
+
+    const drawShot = await captureViewportWithSketch(FAKE_JPEG, { preset: "balanced" });
+    assert.ok(drawShot);
+    assert.equal(drawShot.engine, "cdp");
+    assert.equal(h2cCalled, false);
+
+    const backdrop = await captureViewportBackdrop({ scale: 0.25 });
+    assert.ok(backdrop);
+    assert.equal(backdrop.engine, "cdp");
+    assert.equal(backdrop.canvas.width, 360);
+    assert.equal(backdrop.canvas.height, 225);
+    assert.equal(h2cCalled, false);
+  } finally {
+    env.restore();
+  }
+});
+
+test("captureElementCrop crops unclipped native viewport image strictly to padded element bounds and falls back to html2canvas when native is unavailable", async () => {
+  resetNativeCaptureState();
+  let h2cCalls = 0;
+  let returnNative = true;
+  const env = installMockDom({
+    bridgeSend: async () => {
+      if (returnNative) {
+        return { ok: true, engine: "electron-capture-page", dataUrl: FAKE_JPEG, clipped: false, width: 1440, height: 900 };
+      }
+      return { ok: true, unavailable: true, engine: null };
+    },
+    html2canvasImpl: async () => {
+      h2cCalls += 1;
+      return {
+        width: 320,
+        height: 160,
+        toDataURL: () => "data:image/jpeg;base64,SDJDX0ZBTExCQUNL",
+      };
+    },
+  });
+
+  try {
+    const el = {
+      nodeType: 1,
+      parentElement: null,
+      getBoundingClientRect: () => ({ left: 100, top: 120, right: 300, bottom: 200, width: 200, height: 80 }),
+    };
+    const nativeCropped = await captureElementCrop(el, { padding: 20 });
+    assert.ok(nativeCropped);
+    assert.equal(nativeCropped.engine, "electron-capture-page");
+    assert.equal(h2cCalls, 0);
+    // First canvas should have cropped [80, 100, 240, 120] from the 1440x900 native image
+    const cropDraw = env.createdCanvases[0].drawCalls[0];
+    assert.equal(cropDraw[1], 80);
+    assert.equal(cropDraw[2], 100);
+    assert.equal(cropDraw[3], 240);
+    assert.equal(cropDraw[4], 120);
+
+    // Now simulate native unavailable -> seamless html2canvas fallback
+    resetNativeCaptureState();
+    returnNative = false;
+    const fallbackCrop = await captureElementCrop(el, { padding: 20 });
+    assert.ok(fallbackCrop);
+    assert.equal(fallbackCrop.engine, "html2canvas");
+    assert.equal(h2cCalls, 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test("captureNativeFrame uses active Screen Capture stream via ImageCapture when bridge is unavailable", async () => {
+  resetNativeCaptureState();
+  let bitmapClosed = false;
+  const env = installMockDom({
+    bridgeSend: async () => ({ ok: true, unavailable: true, engine: null }),
+  });
+
+  try {
+    globalThis.ImageCapture = class MockImageCapture {
+      async grabFrame() {
+        return {
+          width: 1440,
+          height: 900,
+          close() {
+            bitmapClosed = true;
+          },
+        };
+      }
+    };
+    const mockTrack = {
+      readyState: "live",
+      addEventListener() {},
+      stop() {
+        this.readyState = "ended";
+      },
+    };
+    const mockStream = {
+      getVideoTracks: () => [mockTrack],
+      getTracks: () => [mockTrack],
+    };
+
+    const attached = await attachScreenCaptureStream(mockStream, { owned: true });
+    assert.equal(attached, true);
+    assert.equal(hasActiveScreenCapture(), true);
+
+    const frame = await captureNativeFrame({
+      rect: { x: 50, y: 60, width: 300, height: 200 },
+      viewport: { width: 1440, height: 900 },
+    });
+    assert.ok(frame);
+    assert.equal(frame.engine, "screen-capture");
+    assert.equal(frame.clipped, true);
+    assert.equal(bitmapClosed, true);
+
+    stopScreenCapture();
+    assert.equal(hasActiveScreenCapture(), false);
+  } finally {
+    env.restore();
+  }
+});
