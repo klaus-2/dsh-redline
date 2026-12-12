@@ -327,3 +327,121 @@ test("captureNativeFrame uses active Screen Capture stream via ImageCapture when
     env.restore();
   }
 });
+
+test("captureNativeFrame delegates visibility to host in client bridge mode so dock never disappears across bridge queue", async () => {
+  resetNativeCaptureState();
+  const payloads = [];
+  const env = installMockDom({
+    bridgeMode: "client",
+    bridgeSend: async (type, payload) => {
+      assert.equal(type, "capture.viewport");
+      payloads.push(payload);
+      assert.equal(env.hostNode.style.visibility, "", "guest must NOT hide #dsh-redline-host in client bridge mode");
+      return { ok: true, engine: "electron-capture-page", dataUrl: FAKE_JPEG, clipped: true, width: 220, height: 100 };
+    },
+  });
+
+  try {
+    const res = await captureNativeFrame({
+      rect: { x: 40, y: 50, width: 220, height: 100 },
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      timeoutMs: 1200,
+    });
+    assert.ok(res && res.dataUrl === FAKE_JPEG);
+    assert.deepEqual(env.visibilityLog, []);
+    assert.equal(payloads.length, 1);
+    assert.equal(payloads[0].hostManagesVisibility, true);
+  } finally {
+    env.restore();
+  }
+});
+
+test("captureNativeFrame enforces strict timeoutMs when bridge capture hangs and restores visibility", async () => {
+  resetNativeCaptureState();
+  const env = installMockDom({
+    bridgeMode: "direct",
+    bridgeSend: () => new Promise(() => {}),
+  });
+
+  try {
+    const started = Date.now();
+    const res = await captureNativeFrame({
+      rect: { x: 10, y: 10, width: 120, height: 80 },
+      viewport: { width: 1440, height: 900 },
+      timeoutMs: 120,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(res, null);
+    assert.ok(elapsed < 1200, `expected bounded timeout cut-off, got ${elapsed}ms`);
+    assert.equal(env.hostNode.style.visibility, "", "host visibility must be restored after timeout");
+  } finally {
+    env.restore();
+  }
+});
+
+test("captureNativeFrame hides only overlapping shadow children when clip rect does not intersect dock", async () => {
+  resetNativeCaptureState();
+  const dockNode = {
+    classList: { contains: (c) => c === "rl-dock" },
+    style: { visibility: "" },
+    getBoundingClientRect: () => ({ left: 460, top: 820, right: 980, bottom: 876, width: 520, height: 56 }),
+  };
+  const pinsNode = {
+    classList: { contains: (c) => c === "rl-pins-layer" },
+    style: { visibility: "" },
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }),
+  };
+  let dockVisDuringCapture = null;
+  let pinsVisDuringCapture = null;
+
+  const env = installMockDom({
+    bridgeMode: "direct",
+    bridgeSend: async () => {
+      dockVisDuringCapture = dockNode.style.visibility;
+      pinsVisDuringCapture = pinsNode.style.visibility;
+      return { ok: true, engine: "cdp", dataUrl: FAKE_JPEG, clipped: true, width: 200, height: 100 };
+    },
+  });
+  env.hostNode.shadowRoot = {
+    getElementById: (id) => (id === "rl-root" ? { children: [dockNode, pinsNode] } : null),
+  };
+
+  try {
+    const res = await captureNativeFrame({
+      rect: { x: 60, y: 80, width: 200, height: 100 },
+      viewport: { width: 1440, height: 900 },
+    });
+    assert.ok(res && res.dataUrl === FAKE_JPEG);
+    assert.equal(dockVisDuringCapture, "", "non-overlapping dock must stay visible during clipped capture");
+    assert.equal(pinsVisDuringCapture, "hidden", "pins layer must be hidden during clipped capture");
+    assert.equal(pinsNode.style.visibility, "", "pins layer must be restored after capture");
+  } finally {
+    env.restore();
+  }
+});
+
+test("captureElementCrop with nativeOnly skips html2canvas fallback when native capture is unavailable", async () => {
+  resetNativeCaptureState();
+  let h2cCalled = false;
+  const env = installMockDom({
+    bridgeSend: async () => ({ ok: true, unavailable: true, engine: null }),
+    html2canvasImpl: async () => {
+      h2cCalled = true;
+      return { width: 100, height: 100, toDataURL: () => FAKE_JPEG };
+    },
+  });
+
+  try {
+    const el = {
+      nodeType: 1,
+      parentElement: null,
+      getBoundingClientRect: () => ({ left: 80, top: 80, right: 240, bottom: 160, width: 160, height: 80 }),
+    };
+    const res = await captureElementCrop(el, { nativeOnly: true, timeoutMs: 400 });
+    assert.equal(res, null);
+    assert.equal(h2cCalled, false, "nativeOnly must never trigger slow html2canvas fallback");
+  } finally {
+    env.restore();
+  }
+});
+

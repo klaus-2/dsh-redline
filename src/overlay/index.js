@@ -121,6 +121,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
   let pendingStyleBaselinePromise = null;
   let pendingStyleBaselineTarget = null;
   let baselineSavedInSession = false;
+  const inFlightPinIds = new Set();
+  const syncedPinIds = new Set();
   const reproRecorder = createReproRecorder();
   const pageEnv = createPageEnvController(document);
   let reflowScanRaf = 0;
@@ -178,29 +180,33 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     };
   }
 
-  function persistAnnotations(pinsOverride, { cleared = false, viewportShot = null } = {}) {
+  async function persistAnnotations(pinsOverride, { cleared = false, viewportShot = null, deferShotEnrich = false } = {}) {
     const pins = pinsOverride || store.getState().pins;
     const shotsEnabled = store.getState().settings.screenshot !== false;
     const activeViewportShot = resolveViewportShotForPins(pins, {
       shotsEnabled,
       explicitViewportShot: viewportShot,
     });
+    const sentIds = [];
     const payload = {
       pageUrl: cfg.pageUrl || window.location.href,
       pageTitle: typeof document.title === "string" ? document.title : "",
       screenshot: activeViewportShot,
       viewport: captureViewport(),
       cleared: cleared && pins.length === 0,
+      deferShotEnrich: Boolean(deferShotEnrich),
       annotations: pins.map((p) => {
+        if (p && p.id) sentIds.push(p.id);
         const shotData = p.screenshot || null;
         const pastedData = p.pastedShot || (p.attachment && p.attachment !== shotData ? p.attachment : null);
+        const safeSelector = typeof p.selector === "string" ? p.selector : "";
         return {
           id: p.id,
           index: p.index,
           kind: p.kind,
-          tag: p.tag || "",
-          selector: p.selector,
-          selectors: p.selectors,
+          tag: typeof p.tag === "string" ? p.tag : "",
+          selector: safeSelector,
+          selectors: Array.isArray(p.selectors) && p.selectors.length ? p.selectors : safeSelector ? [safeSelector] : [],
           label: p.label,
           component: p.component,
           source: p.source || null,
@@ -229,7 +235,11 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         };
       }),
     };
-    return bridge.send("annotations.submit", payload);
+    const res = await bridge.send("annotations.submit", payload);
+    if (res && res.ok !== false) {
+      for (const id of sentIds) syncedPinIds.add(id);
+    }
+    return res;
   }
 
   function nextPinIndex() {
@@ -277,7 +287,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       pendingStyleBaselinePromise = null;
       return;
     }
-    pendingStyleBaselinePromise = captureElementCrop(target, getCaptureOptions()).catch(() => null);
+    // Speculative pre-edit baseline: strictly native & short-timeout so opening Style Workbench
+    // never stalls on html2canvas or hides the dock across a slow capture.
+    pendingStyleBaselinePromise = captureElementCrop(
+      target,
+      getCaptureOptions({ timeoutMs: 1400, nativeOnly: true })
+    ).catch(() => null);
   }
 
   async function addPinFromDraft(draft) {
@@ -292,6 +307,22 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
           ? [draft.target]
           : [];
     const pinRect = captureTargets.length > 0 ? buildPinViewportRect(captureTargets, capOpts.padding) : null;
+    const resolvedSelector =
+      typeof draft.selector === "string" && draft.selector.trim() !== ""
+        ? draft.selector.trim()
+        : draft.target
+          ? cssPath(draft.target)
+          : "";
+    const resolvedLabel =
+      typeof draft.label === "string" && draft.label.trim() !== ""
+        ? draft.label.trim()
+        : draft.target
+          ? quickLabel(draft.target)
+          : resolvedSelector;
+    const resolvedTag =
+      typeof draft.tag === "string" && draft.tag.trim() !== ""
+        ? draft.tag.trim().toLowerCase()
+        : extractTargetTag(draft.target, resolvedLabel || resolvedSelector);
     const resolvedSource =
       draft.source !== undefined
         ? draft.source
@@ -302,14 +333,23 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       draft.pastedShot || (draft.kind !== "draw" ? draft.attachment || null : null);
     const initialDrawShot =
       draft.kind === "draw" ? (draft.screenshot || draft.attachment || null) : (draft.screenshot || null);
+    const initialBaselineUrl =
+      draft.kind !== "draw" && draft.baselineShot && draft.baselineShot.dataUrl
+        ? draft.baselineShot.dataUrl
+        : null;
     const pin = {
       id,
       index,
       kind: draft.kind || "comment",
-      tag: typeof draft.tag === "string" && draft.tag !== "" ? draft.tag : extractTargetTag(draft.target, draft.label),
-      selector: draft.selector,
-      selectors: draft.selectors || [draft.selector],
-      label: draft.label,
+      tag: resolvedTag,
+      selector: resolvedSelector,
+      selectors:
+        Array.isArray(draft.selectors) && draft.selectors.length > 0
+          ? draft.selectors.filter((s) => typeof s === "string" && s !== "")
+          : resolvedSelector
+            ? [resolvedSelector]
+            : [],
+      label: resolvedLabel,
       component: draft.component || resolvedSource?.component || null,
       source: resolvedSource || null,
       sources: Array.isArray(draft.sources) ? draft.sources : undefined,
@@ -320,8 +360,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       edits: draft.edits || {},
       attachment: initialPastedShot || initialDrawShot || null,
       pastedShot: initialPastedShot || null,
-      thumb: draft.thumb || draft.pastedThumb || null,
-      screenshot: initialDrawShot || null,
+      thumb: draft.thumb || draft.pastedThumb || draft.baselineShot?.thumbUrl || null,
+      screenshot: initialDrawShot || initialBaselineUrl || null,
       afterShot: draft.afterShot || null,
       rect: pinRect,
       repro: draft.repro || null,
@@ -343,51 +383,61 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       createdAt: new Date().toISOString(),
     };
 
-    store.upsertPin(pin);
-    ensureDeliveredPoll();
-    if (!draft.silentToast) {
-      toasts.show(t("pinSaved", "Pin #{n} sent to agent", { n: index }));
-    }
+    inFlightPinIds.add(id);
+    try {
+      if (draft.target && draft.target.nodeType === 1) {
+        pinsLayer.registerTarget(id, resolvedSelector, draft.target);
+      }
+      store.upsertPin(pin);
+      ensureDeliveredPoll();
+      if (!draft.silentToast) {
+        toasts.show(t("pinSaved", "Pin #{n} sent to agent", { n: index }));
+      }
 
-    let capturedShot = null;
-    if (shotsEnabled && pin.kind !== "draw" && captureTargets.length > 0) {
-      capturedShot = await captureElementCrop(captureTargets, capOpts).catch(() => null);
-      if (capturedShot && capturedShot.dataUrl) {
+      const needsAsyncCrop = shotsEnabled && pin.kind !== "draw" && captureTargets.length > 0;
+      if (!needsAsyncCrop) {
+        await persistAnnotations(undefined, {
+          viewportShot: pin.kind === "draw" && initialDrawShot ? initialDrawShot : null,
+        });
+        return store.getState().pins.find((p) => p.id === id) || pin;
+      }
+
+      // Immediately sync pin metadata to the host so the composer card appears right away
+      // without waiting for screenshot capture to complete.
+      const initialSyncPromise = persistAnnotations(undefined, { deferShotEnrich: true }).catch(() => null);
+      const capturedShot = await captureElementCrop(captureTargets, capOpts).catch(() => null);
+      await initialSyncPromise;
+
+      const stillPresent = store.getState().pins.some((p) => p.id === id);
+      if (stillPresent && capturedShot && capturedShot.dataUrl) {
         const hasBaselineBefore = Boolean(draft.baselineShot && draft.baselineShot.dataUrl);
         const shotPatch = hasBaselineBefore
           ? {
-              id,
               screenshot: draft.baselineShot.dataUrl,
               afterShot: capturedShot.dataUrl,
               thumb: capturedShot.thumbUrl || draft.baselineShot.thumbUrl || pin.thumb,
               rect: capturedShot.viewportRect || pinRect,
             }
           : {
-              id,
               screenshot: capturedShot.dataUrl,
               thumb: capturedShot.thumbUrl || pin.thumb,
               rect: capturedShot.viewportRect || pinRect,
             };
-        store.upsertPin(shotPatch);
-      } else if (draft.baselineShot && draft.baselineShot.dataUrl) {
-        store.upsertPin({
-          id,
-          screenshot: draft.baselineShot.dataUrl,
-          thumb: draft.baselineShot.thumbUrl || pin.thumb,
-          rect: draft.baselineShot.viewportRect || pinRect,
-        });
+        store.updatePin(id, shotPatch);
       }
-    }
 
-    const baselineShot = draft.baselineShot || capturedShot;
-    if (pin.kind !== "draw" && baselineShot && draft.target) {
-      void saveBaselineSnapshot(draft.target, pin, baselineShot);
-    }
+      const baselineShot = draft.baselineShot || capturedShot;
+      if (baselineShot && draft.target) {
+        void saveBaselineSnapshot(draft.target, pin, baselineShot);
+      }
 
-    await persistAnnotations(undefined, {
-      viewportShot: pin.kind === "draw" && initialDrawShot ? initialDrawShot : null,
-    });
-    return store.getState().pins.find((p) => p.id === id) || pin;
+      if (store.getState().pins.some((p) => p.id === id)) {
+        await persistAnnotations(undefined, { viewportShot: null });
+      }
+      return store.getState().pins.find((p) => p.id === id) || pin;
+    } finally {
+      inFlightPinIds.delete(id);
+    }
   }
 
   function scheduleReflowScan() {
@@ -479,10 +529,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       store.setState({ mode: "idle" });
       reticle.clearLayoutOverlay();
       reticle.hide();
-      const baselineShot =
-        pendingStyleBaselineTarget === payload.target && pendingStyleBaselinePromise
-          ? await pendingStyleBaselinePromise
-          : null;
+      let baselineShot = null;
+      if (pendingStyleBaselineTarget === payload.target && pendingStyleBaselinePromise) {
+        baselineShot = await Promise.race([
+          pendingStyleBaselinePromise,
+          new Promise((resolve) => setTimeout(() => resolve(null), 350)),
+        ]);
+      }
       pendingStyleBaselinePromise = null;
       pendingStyleBaselineTarget = null;
       await addPinFromDraft({ ...payload, baselineShot });
@@ -684,7 +737,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
             const existing = store.getState().pins.find((p) => p.id === ctx.pinId);
             if (existing) {
               if (existing.repro) releaseReproMedia(existing.repro);
-              store.upsertPin({ id: ctx.pinId, repro });
+              store.updatePin(ctx.pinId, { repro });
               void persistAnnotations();
               toasts.show(summaryMsg);
               actions.selectPin(ctx.pinId);
@@ -757,7 +810,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       const existing = store.getState().pins.find((p) => p.id === id);
       if (!existing || !existing.repro) return;
       releaseReproMedia(existing.repro);
-      store.upsertPin({ id, repro: null });
+      store.updatePin(id, { repro: null });
       void persistAnnotations();
     },
     toggleRuler() {
@@ -850,17 +903,22 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       actions.selectPin(id);
     },
     reanchorPin(id, patch) {
-      store.upsertPin({ id, ...patch });
+      if (!patch || typeof patch !== "object") return;
+      const { target, ...cleanPatch } = patch;
+      if (target && target.nodeType === 1) {
+        pinsLayer.registerTarget(id, cleanPatch.selector || "", target);
+      }
+      store.updatePin(id, cleanPatch);
       persistAnnotations();
     },
     updatePinComment(id, comment) {
-      store.upsertPin({ id, comment });
+      store.updatePin(id, { comment });
       persistAnnotations();
     },
     toggleResolvePin(id) {
       const pin = store.getState().pins.find((p) => p.id === id);
       if (!pin) return;
-      store.upsertPin({ id, resolved: !pin.resolved });
+      store.updatePin(id, { resolved: !pin.resolved });
       persistAnnotations();
     },
     toggleSpotlight(id) {
@@ -982,7 +1040,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       if (baseline.pinId) {
         const pin = store.getState().pins.find((p) => p.id === baseline.pinId);
         if (pin && !pin.resolved) {
-          store.upsertPin({ id: pin.id, resolved: true });
+          store.updatePin(pin.id, { resolved: true });
           void persistAnnotations();
         }
       }
@@ -1078,9 +1136,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     const redactions = Array.isArray(sketch.redactions) ? sketch.redactions : [];
     const stepNotes = Array.isArray(sketch.stepNotes) ? sketch.stepNotes : [];
     const redactionCount = Number.isFinite(sketch.redactionCount) ? sketch.redactionCount : redactions.length;
-    const shot = await captureViewportWithSketch(sketch.dataUrl, getCaptureOptions({ redactions }));
-    const sketchShot = shot?.dataUrl || sketch.fallbackDataUrl || sketch.dataUrl || null;
-    await addPinFromDraft({
+    const immediateShot = sketch.fallbackDataUrl || sketch.dataUrl || null;
+    const pin = await addPinFromDraft({
       kind: "draw",
       tag: "canvas",
       label: t("drawTool", "Draw"),
@@ -1091,15 +1148,37 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       redactionCount,
       changes: [],
       edits: {},
-      screenshot: sketchShot,
-      attachment: sketchShot,
-      thumb: shot?.thumbUrl || null,
+      screenshot: immediateShot,
+      attachment: immediateShot,
+      thumb: null,
       silentToast: true,
       relX: 0.92,
       relY: 0.14,
       pageX: Math.round((sketch.width || window.innerWidth) * 0.92),
       pageY: Math.round((sketch.height || window.innerHeight) * 0.14),
     });
+
+    if (pin && pin.id && store.getState().settings.screenshot !== false) {
+      inFlightPinIds.add(pin.id);
+      setTimeout(() => {
+        captureViewportWithSketch(sketch.dataUrl, getCaptureOptions({ redactions }))
+          .then(async (shot) => {
+            if (!shot || !shot.dataUrl) return;
+            const updated = store.updatePin(pin.id, {
+              screenshot: shot.dataUrl,
+              attachment: shot.dataUrl,
+              thumb: shot.thumbUrl || null,
+            });
+            if (updated) {
+              await persistAnnotations(undefined, { viewportShot: shot.dataUrl }).catch(() => {});
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            inFlightPinIds.delete(pin.id);
+          });
+      }, 60);
+    }
   }
 
   const drawStudio = createDrawStudio(root, {
@@ -1109,18 +1188,23 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     apiBase: cfg.apiBase || "",
     onSend: async (sketch) => {
       try {
-        await submitSketchAsAnnotation(sketch);
-        await bridge.send("drawings.save", {
-          pageUrl: cfg.pageUrl || window.location.href,
-          viewport: captureViewport(),
-          items: sketch.items,
-          stepNotes: sketch.stepNotes || [],
-          redactionCount: sketch.redactionCount || 0,
-          image: sketch.fallbackDataUrl || sketch.dataUrl,
-        });
+        const itemsCopy = Array.isArray(sketch.items) ? sketch.items.slice() : [];
+        const stepNotesCopy = Array.isArray(sketch.stepNotes) ? sketch.stepNotes.slice() : [];
+        const redactionCount = Number.isFinite(sketch.redactionCount) ? sketch.redactionCount : 0;
         drawStudio.getDocument().clear();
-        toasts.show(t("sketchSent", "Sketch sent to agent"));
         actions.exitMode();
+        toasts.show(t("sketchSent", "Sketch sent to agent"));
+        await submitSketchAsAnnotation(sketch);
+        void bridge
+          .send("drawings.save", {
+            pageUrl: cfg.pageUrl || window.location.href,
+            viewport: captureViewport(),
+            items: itemsCopy,
+            stepNotes: stepNotesCopy,
+            redactionCount,
+            image: sketch.fallbackDataUrl || sketch.dataUrl,
+          })
+          .catch(() => {});
       } catch (error) {
         toasts.show(`${t("saveFailed", "Failed to save: ")}${String(error?.message ?? error).slice(0, 80)}`);
       }
@@ -1394,8 +1478,10 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
           let maxIdx = 0;
           const hydrated = existing.map((a, i) => {
             const index = Number.isFinite(a.index) ? a.index : i + 1;
+            const hid = a.id || `pin_init_${i + 1}`;
             maxIdx = Math.max(maxIdx, index);
-            return { ...a, id: a.id || `pin_init_${i + 1}`, index };
+            syncedPinIds.add(hid);
+            return { ...a, id: hid, index };
           });
           pinSeq = maxIdx + 1;
           store.setState({ pins: hydrated });
@@ -1462,8 +1548,17 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     let removed = 0;
     for (const pin of pins) {
       if (pin.resolved === true) continue;
-      if (!delivered.has(pin.id) && (pending.has(pin.id) || Date.now() - (pin.createdAt ? Date.parse(pin.createdAt) : 0) < 6000)) continue;
-      if (store.removePin(pin.id)) removed += 1;
+      if (inFlightPinIds.has(pin.id)) continue;
+      const isDelivered = delivered.has(pin.id);
+      if (!isDelivered) {
+        if (!syncedPinIds.has(pin.id)) continue;
+        if (pending.has(pin.id)) continue;
+        if (Date.now() - (pin.createdAt ? Date.parse(pin.createdAt) : 0) < 12000) continue;
+      }
+      if (store.removePin(pin.id)) {
+        syncedPinIds.delete(pin.id);
+        removed += 1;
+      }
     }
     if (removed === 0) return;
     toasts.show(t("deliveredToast", "Annotations delivered to the agent with your message"));

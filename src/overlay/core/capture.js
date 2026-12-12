@@ -545,6 +545,7 @@ export async function captureElementCrop(elOrElements, options = {}) {
     });
 
     if (nativeClip) {
+      const nativeBudget = timeoutMs > 0 ? Math.min(timeoutMs, 2200) : 2200;
       const native = await captureNativeFrame({
         rect: nativeClip,
         viewport: {
@@ -553,7 +554,7 @@ export async function captureElementCrop(elOrElements, options = {}) {
           dpr: Math.min(preset.scale, window.devicePixelRatio || 1.5),
         },
         quality: preset.quality,
-        timeoutMs: Math.min(timeoutMs, 5000),
+        timeoutMs: nativeBudget,
       });
       if (native && native.dataUrl) {
         try {
@@ -595,6 +596,8 @@ export async function captureElementCrop(elOrElements, options = {}) {
       }
     }
   }
+
+  if (options.nativeOnly) return null;
 
   // Tier 3: html2canvas fallback (lazy-loaded only when native engines are unavailable)
   const h2c = await loadHtml2Canvas(apiBase);
@@ -799,7 +802,7 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
         dpr: Math.min(preset.scale, window.devicePixelRatio || 1.5),
       },
       quality: preset.quality,
-      timeoutMs: Math.min(timeoutMs, 5000),
+      timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, 2500) : 2500,
     });
     if (native && native.dataUrl) {
       try {
@@ -848,7 +851,7 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
 export async function captureViewportBackdrop(options = {}) {
   if (typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") return null;
   const apiBase = options.apiBase || "";
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4500;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 2500;
 
   const width = window.innerWidth;
   const height = window.innerHeight;
@@ -863,7 +866,7 @@ export async function captureViewportBackdrop(options = {}) {
       rect: null,
       viewport: { width, height, dpr: 1 },
       quality: 0.78,
-      timeoutMs: Math.min(timeoutMs, 2500),
+      timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, 1800) : 1800,
     });
     if (native && native.dataUrl) {
       try {

@@ -43,12 +43,30 @@ export function createPinsLayer(root, { store, t, actions }) {
     },
   });
 
-  function resolvePinTarget(pin) {
-    if (!pin || !pin.selector) return null;
-    const cached = targetCache.get(pin.id);
-    if (cached && cached.selector === pin.selector && cached.el && cached.el.isConnected) {
-      return cached.el;
+  function registerTarget(pinId, selector, element) {
+    if (!pinId) return;
+    if (element && element.nodeType === 1 && element.isConnected !== false) {
+      targetCache.set(pinId, {
+        selector: typeof selector === "string" ? selector : "",
+        el: element,
+      });
+    } else if (typeof selector === "string" && selector !== "") {
+      const existing = targetCache.get(pinId);
+      if (existing && existing.selector !== selector) {
+        targetCache.delete(pinId);
+      }
     }
+  }
+
+  function resolvePinTarget(pin) {
+    if (!pin) return null;
+    const cached = targetCache.get(pin.id);
+    if (cached && cached.el && cached.el.isConnected) {
+      if (!pin.selector || !cached.selector || cached.selector === pin.selector) {
+        return cached.el;
+      }
+    }
+    if (!pin.selector) return null;
     const found = locate(pin.selector);
     if (found) {
       targetCache.set(pin.id, { selector: pin.selector, el: found });
@@ -131,10 +149,14 @@ export function createPinsLayer(root, { store, t, actions }) {
         const r = nextTarget.getBoundingClientRect();
         const relX = r.width > 0 ? Math.max(0.05, Math.min(0.98, (uEv.clientX - r.left) / r.width)) : 0.5;
         const relY = r.height > 0 ? Math.max(0.05, Math.min(0.95, (uEv.clientY - r.top) / r.height)) : 0.5;
-        targetCache.set(rec.pinRef.id, { selector: cssPath(nextTarget), el: nextTarget });
+        const nextSelector = cssPath(nextTarget);
+        targetCache.set(rec.pinRef.id, { selector: nextSelector, el: nextTarget });
         actions.reanchorPin(rec.pinRef.id, {
-          selector: cssPath(nextTarget),
+          tag: nextTarget.tagName ? nextTarget.tagName.toLowerCase() : rec.pinRef.tag || "",
+          selector: nextSelector,
+          selectors: [nextSelector],
           label: quickLabel(nextTarget),
+          target: nextTarget,
           relX,
           relY,
           pageX: Math.round(uEv.clientX + (window.scrollX || 0)),
@@ -259,11 +281,13 @@ export function createPinsLayer(root, { store, t, actions }) {
         y = (pin.pageY ?? 100) - sy;
       }
 
-      const inView = !offscreenByObserver && x >= 8 && x <= vw - 8 && y >= 8 && y <= vh - 8;
+      const inView = !offscreenByObserver && x >= 8 && x <= vw - 8 && y >= 4 && y <= vh - 8;
       if (!inView) {
         offscreen.push({ pin, num, x, y });
       }
-      items.push({ pin, num, x, y, inView });
+      const clampedX = inView ? Math.max(18, Math.min(vw - 18, x)) : x;
+      const clampedY = inView ? Math.max(36, Math.min(vh - 8, y)) : y;
+      items.push({ pin, num, x: clampedX, y: clampedY, inView });
     }
 
     const clusters = clusterEdgePins(offscreen, { width: vw, height: vh });
@@ -497,12 +521,14 @@ export function createPinsLayer(root, { store, t, actions }) {
   window.addEventListener("resize", onResize, { passive: true });
   const unsub = store.subscribe(() => {
     hidePreview();
+    layoutCache.invalidateAll();
     renderNow(true);
   });
   renderNow(true);
 
   return {
     render: () => renderNow(true),
+    registerTarget,
     getCacheStats: () => layoutCache.getStats(),
     destroy() {
       unsub();

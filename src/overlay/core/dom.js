@@ -75,10 +75,25 @@ export function cssPath(el, root = typeof document !== "undefined" ? document : 
   }
 
   // 3. Build shortest unambiguous path upward
+  const queryRoot =
+    root ||
+    (typeof el.getRootNode === "function" ? el.getRootNode() : null) ||
+    (typeof document !== "undefined" ? document : null);
+  const isUniqueTarget = (candidate) => {
+    if (!candidate) return false;
+    if (!queryRoot || typeof queryRoot.querySelectorAll !== "function") return false;
+    try {
+      const list = queryRoot.querySelectorAll(candidate);
+      return list.length === 1 && list[0] === el;
+    } catch {
+      return false;
+    }
+  };
+
   const segments = [];
   let cur = el;
   let depth = 0;
-  while (cur && cur.nodeType === 1 && depth < 7) {
+  while (cur && cur.nodeType === 1 && depth < 16) {
     const cTag = cur.tagName.toLowerCase();
     if (cTag === "html") break;
 
@@ -87,7 +102,7 @@ export function cssPath(el, root = typeof document !== "undefined" ? document : 
       const idSeg = `#${escapeIdent(cId.trim())}`;
       segments.unshift(idSeg);
       const candidate = segments.join(" > ");
-      if (countSelectorMatches(candidate, root) === 1) return candidate;
+      if (isUniqueTarget(candidate)) return candidate;
       break;
     }
 
@@ -105,14 +120,39 @@ export function cssPath(el, root = typeof document !== "undefined" ? document : 
 
     segments.unshift(seg);
     const candidate = segments.join(" > ");
-    if (countSelectorMatches(candidate, root) === 1) return candidate;
+    if (isUniqueTarget(candidate)) return candidate;
 
     if (cTag === "body") break;
     cur = parent;
     depth += 1;
   }
 
-  return segments.join(" > ") || tag;
+  const best = segments.join(" > ");
+  if (best && isUniqueTarget(best)) return best;
+
+  // 4. Fallback: exact structural :nth-child path up to body/root when deep trees remain ambiguous
+  const strictSegs = [];
+  let node = el;
+  while (node && node.nodeType === 1) {
+    const nTag = node.tagName.toLowerCase();
+    if (nTag === "html") break;
+    if (nTag === "body") {
+      strictSegs.unshift("body");
+      break;
+    }
+    const parent = node.parentElement;
+    if (parent && parent.children) {
+      const idx = [...parent.children].indexOf(node) + 1;
+      strictSegs.unshift(idx > 0 ? `${nTag}:nth-child(${idx})` : nTag);
+    } else {
+      strictSegs.unshift(nTag);
+    }
+    const candidate = strictSegs.join(" > ");
+    if (isUniqueTarget(candidate)) return candidate;
+    node = parent;
+  }
+
+  return strictSegs.join(" > ") || best || tag;
 }
 
 export function quickLabel(el) {

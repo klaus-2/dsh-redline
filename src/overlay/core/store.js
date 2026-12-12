@@ -259,6 +259,7 @@ export function createStore(initial = {}) {
       return merged;
     },
     upsertPin(pin) {
+      if (!pin || typeof pin !== "object" || !pin.id) return null;
       const idx = state.pins.findIndex((p) => p.id === pin.id);
       const nextPins = [...state.pins];
       if (idx === -1) {
@@ -268,7 +269,17 @@ export function createStore(initial = {}) {
       }
       state = { ...state, pins: nextPins };
       emit(["pins"]);
-      return pin;
+      return nextPins[idx === -1 ? nextPins.length - 1 : idx];
+    },
+    updatePin(id, patch) {
+      if (!id || !patch || typeof patch !== "object") return null;
+      const idx = state.pins.findIndex((p) => p.id === id);
+      if (idx === -1) return null;
+      const nextPins = [...state.pins];
+      nextPins[idx] = { ...nextPins[idx], ...patch, id };
+      state = { ...state, pins: nextPins };
+      emit(["pins"]);
+      return nextPins[idx];
     },
     removePin(id) {
       const idx = state.pins.findIndex((p) => p.id === id);

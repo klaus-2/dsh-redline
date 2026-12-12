@@ -1,5 +1,5 @@
 import { el, clear, svgIcon, makeDraggable, copyText } from "./dom-builder.js";
-import { locate, ancestorTrail, quickLabel } from "../core/dom.js";
+import { locate, ancestorTrail, quickLabel, cssPath } from "../core/dom.js";
 import { inspectElementSource, frameworkDisplayName, hasSourceInfo } from "../core/component-source.js";
 import { placePopover, roundPx } from "../core/geometry.js";
 import { buildCssPatch } from "../core/css-engine.js";
@@ -123,11 +123,15 @@ export function createPinInspector(root, { store, t, actions }) {
                 onMouseleave: () => actions.clearHighlight(),
                 onClick: () => {
                   const nextSource = inspectElementSource(step.element, { fresh: true });
+                  const nextSelector = step.selector || cssPath(step.element);
                   actions.reanchorPin(latest.id, {
-                    selector: step.selector,
+                    tag: step.element?.tagName ? step.element.tagName.toLowerCase() : latest.tag || "",
+                    selector: nextSelector,
+                    selectors: [nextSelector],
                     label: quickLabel(step.element),
                     component: nextSource?.component || null,
                     source: nextSource,
+                    target: step.element,
                   });
                   actions.pulseElement(step.element);
                   renderContent();

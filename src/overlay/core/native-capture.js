@@ -9,7 +9,7 @@ let screenStream = null;
 let screenVideo = null;
 let screenStreamOwned = false;
 
-function waitFrames(count = 2) {
+function waitFrames(count = 1) {
   if (typeof globalThis.requestAnimationFrame !== "function") {
     return Promise.resolve();
   }
@@ -24,25 +24,69 @@ function waitFrames(count = 2) {
   });
 }
 
-async function withOverlayHidden(task) {
+function raceBridgeTimeout(promise, ms) {
+  let timer = null;
+  const budget = Math.max(400, Number(ms) || 2200);
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, timedOut: true }), budget);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function rectsOverlap(a, b) {
+  if (!a || !b) return true;
+  return !(
+    a.right <= b.x ||
+    a.left >= b.x + b.width ||
+    a.bottom <= b.y ||
+    a.top >= b.y + b.height
+  );
+}
+
+async function withOverlayHidden(task, { clip = null } = {}) {
   const host = typeof globalThis.document !== "undefined" ? document.getElementById(OVERLAY_HOST_ID) : null;
-  let prevVisibility = null;
-  let hidHere = false;
+  const hiddenNodes = [];
+
   if (host && host.style) {
-    prevVisibility = host.style.visibility;
-    if (prevVisibility !== "hidden") {
+    const shadowRoot = host.shadowRoot || null;
+    const rlRoot = shadowRoot && typeof shadowRoot.getElementById === "function" ? shadowRoot.getElementById("rl-root") : null;
+    if (clip && rlRoot && rlRoot.children && rlRoot.children.length > 0) {
+      for (const child of Array.from(rlRoot.children)) {
+        if (!child || !child.style) continue;
+        const cls = typeof child.className === "string" ? child.className : "";
+        const alwaysHide = cls.includes("rl-reticle-layer") || cls.includes("rl-pins-layer");
+        let shouldHide = alwaysHide;
+        if (!shouldHide && typeof child.getBoundingClientRect === "function") {
+          const r = child.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0 && rectsOverlap(r, clip)) {
+            shouldHide = true;
+          }
+        }
+        if (shouldHide && child.style.visibility !== "hidden") {
+          hiddenNodes.push({ node: child, prev: child.style.visibility });
+          child.style.visibility = "hidden";
+        }
+      }
+    } else if (host.style.visibility !== "hidden") {
+      hiddenNodes.push({ node: host, prev: host.style.visibility });
       host.style.visibility = "hidden";
-      hidHere = true;
     }
   }
+
   try {
-    if (hidHere) {
-      await waitFrames(2);
+    if (hiddenNodes.length > 0) {
+      await waitFrames(1);
     }
     return await task();
   } finally {
-    if (hidHere && host && host.style) {
-      host.style.visibility = prevVisibility || "";
+    for (const entry of hiddenNodes) {
+      if (entry.node && entry.node.style) {
+        entry.node.style.visibility = entry.prev || "";
+      }
     }
   }
 }
@@ -261,7 +305,7 @@ async function grabFromScreenCapture({ rect = null, viewport = {}, quality = 0.8
   });
 }
 
-async function grabFromBridge({ rect = null, viewport = {}, quality = 0.84, timeoutMs = 4500, pageUrl = "" } = {}) {
+async function grabFromBridge({ rect = null, viewport = {}, quality = 0.84, timeoutMs = 2200, pageUrl = "" } = {}) {
   const bridge = typeof globalThis.window !== "undefined" ? window.__LR_BRIDGE__ : null;
   if (!bridge || typeof bridge.send !== "function") return null;
 
@@ -274,16 +318,22 @@ async function grabFromBridge({ rect = null, viewport = {}, quality = 0.84, time
   const clip = clampViewportClipRect(rect, { width: vw, height: vh });
   const jpegQ = Math.max(40, Math.min(98, Math.round((Number(quality) || 0.84) * 100)));
   const url = pageUrl || (typeof globalThis.window !== "undefined" ? window.__LR__?.pageUrl || window.location?.href || "" : "");
+  const effectiveTimeoutMs = Math.max(500, Math.min(4000, Number(timeoutMs) || 2200));
+  const clientManagedVisibility = bridge.mode === "client";
 
-  return withOverlayHidden(async () => {
+  const sendCapture = async () => {
     try {
-      const response = await bridge.send("capture.viewport", {
-        pageUrl: url,
-        rect: clip ? { ...clip, scale: Math.min(2, dpr) } : null,
-        viewport: { width: vw, height: vh, dpr },
-        quality: jpegQ,
-        timeoutMs: Math.max(600, Math.min(10_000, Number(timeoutMs) || 4500)),
-      });
+      const response = await raceBridgeTimeout(
+        bridge.send("capture.viewport", {
+          pageUrl: url,
+          rect: clip ? { ...clip, scale: Math.min(2, dpr) } : null,
+          viewport: { width: vw, height: vh, dpr },
+          quality: jpegQ,
+          timeoutMs: effectiveTimeoutMs,
+          hostManagesVisibility: clientManagedVisibility,
+        }),
+        effectiveTimeoutMs + 250
+      );
       if (
         response &&
         response.ok === true &&
@@ -309,7 +359,14 @@ async function grabFromBridge({ rect = null, viewport = {}, quality = 0.84, time
       bridgeUnavailableUntil = Date.now() + ttl;
       return null;
     }
-  });
+  };
+
+  // In DeepSeek Harness client mode, lib/client.js hides only overlapping overlay nodes
+  // strictly around webview.capturePage() (~20-40ms), avoiding dock disappearance across bridge waits.
+  if (clientManagedVisibility) {
+    return sendCapture();
+  }
+  return withOverlayHidden(sendCapture, { clip });
 }
 
 export async function captureNativeFrame(options = {}) {

@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { parseHotkey, normalizeEventKey, hotkeyMatches, formatHotkey, isEditableEventTarget } from "./hotkeys.js";
 import { SUPPORTED_LANGUAGES, resolveUiLanguage, dictateLocale, interpolate, createTranslator } from "./i18n.js";
-import { escapeIdent, OVERLAY_HOST_ID } from "./dom.js";
+import { escapeIdent, cssPath, OVERLAY_HOST_ID } from "./dom.js";
 import {
   roundPx,
   placePopover,
@@ -450,6 +450,83 @@ test("store: normalization, magnetic docks, ledger state, and undoable pin opera
   assert.equal(settingsEqual(preloadedStore.getState().settings, samePatch), true);
   const diffLang = normalizeSettingsPatch(preloadedStore.getState().settings, { lang: "ja" });
   assert.equal(settingsEqual(preloadedStore.getState().settings, diffLang), false);
+
+  // updatePin patches existing pin in place and NEVER resurrects a removed pin as a partial ghost pin
+  const updated = store.updatePin("p1", { screenshot: "data:image/jpeg;base64,AAA" });
+  assert.ok(updated && updated.id === "p1" && updated.comment === "Fix spacing");
+  assert.equal(updated.screenshot, "data:image/jpeg;base64,AAA");
+  store.removePin("p1");
+  const ghostAttempt = store.updatePin("p1", { screenshot: "data:image/jpeg;base64,BBB" });
+  assert.equal(ghostAttempt, null);
+  assert.equal(store.getState().pins.length, 0);
+});
+
+test("dom: cssPath produces a unique selector even in deep >7-level trees without IDs", () => {
+  // Build a 10-level nested synthetic DOM tree with duplicate siblings at leaf
+  const nodes = [];
+  const makeNode = (tagName, parent = null) => {
+    const node = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      id: "",
+      classList: [],
+      parentElement: parent,
+      children: [],
+      getAttribute() { return null; },
+    };
+    if (parent) parent.children.push(node);
+    nodes.push(node);
+    return node;
+  };
+
+  const body = makeNode("body", null);
+  let cur = body;
+  for (let depth = 0; depth < 9; depth += 1) {
+    makeNode("div", cur); // decoy sibling so simple tag path is ambiguous
+    cur = makeNode("div", cur);
+  }
+  const decoyBtn = makeNode("button", cur);
+  const targetBtn = makeNode("button", cur);
+
+  const matchSelector = (sel) => {
+    const parts = sel.split(" > ").map((p) => p.trim());
+    return nodes.filter((el) => {
+      let ptr = el;
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (!ptr) return false;
+        const m = /^([a-z0-9]+)(?::nth-(?:of-type|child)\((\d+)\))?$/i.exec(parts[i]);
+        if (!m) return false;
+        const wantTag = m[1].toUpperCase();
+        if (ptr.tagName !== wantTag) return false;
+        if (m[2]) {
+          const wantIdx = Number(m[2]);
+          const siblings = ptr.parentElement ? ptr.parentElement.children : [ptr];
+          const isOfType = parts[i].includes(":nth-of-type(");
+          const list = isOfType ? siblings.filter((s) => s.tagName === ptr.tagName) : siblings;
+          if (list.indexOf(ptr) + 1 !== wantIdx) return false;
+        }
+        ptr = ptr.parentElement;
+      }
+      return true;
+    });
+  };
+
+  const root = {
+    body,
+    querySelectorAll: (sel) => matchSelector(sel),
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = root;
+  try {
+    const selector = cssPath(targetBtn, root);
+    assert.ok(selector.length > 0);
+    const hits = root.querySelectorAll(selector);
+    assert.equal(hits.length, 1, `selector "${selector}" must uniquely match targetBtn`);
+    assert.equal(hits[0], targetBtn);
+    assert.notEqual(hits[0], decoyBtn);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
 
 test("hyperframes: deterministic interpolation, spring physics, scenes, and timecodes", () => {

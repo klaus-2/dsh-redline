@@ -530,6 +530,7 @@ export function createStyleInspector(
         const rect = activeTarget.getBoundingClientRect();
         const payload = {
           kind: "style",
+          tag: activeTarget?.tagName ? activeTarget.tagName.toLowerCase() : "",
           target: activeTarget,
           selector: cssPath(activeTarget),
           pseudo: forcedStates.length === 1 ? `:${forcedStates[0]}` : "",

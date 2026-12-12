@@ -1322,7 +1322,9 @@ export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend
     isEditing = true;
     ensureCanvas();
     refreshSnapTargets(true);
-    ensurePixelBackdrop(true);
+    if (activeTool === "redact" || doc.getItems().some((it) => it.type === "redact")) {
+      ensurePixelBackdrop(false);
+    }
     canvas.classList.remove("is-passive");
     canvas.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
