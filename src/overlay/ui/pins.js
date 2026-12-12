@@ -2,7 +2,13 @@ import { el, clear } from "./dom-builder.js";
 import { locate, quickLabel, cssPath } from "../core/dom.js";
 import { pickPointAt } from "../core/capture.js";
 import { clusterEdgePins } from "../core/geometry.js";
-import { createFrameScheduler } from "../core/raf.js";
+import {
+  createLayoutCache,
+  createReadWriteBatcher,
+  applyTransformPos,
+  applyTransformBox,
+  toTranslate3d,
+} from "../core/layout-cache.js";
 
 export function createPinsLayer(root, { store, t, actions }) {
   const tr = typeof t === "function" ? t : (_k, fb) => fb || _k;
@@ -18,37 +24,42 @@ export function createPinsLayer(root, { store, t, actions }) {
   layer.appendChild(previewCard);
   root.appendChild(layer);
 
+  // Persistent DOM & geometry caches (zero DOM recreation on scroll/resize)
+  const targetCache = new Map(); // pinId -> { selector, el }
+  const pinNodes = new Map(); // pinId -> { btn, numEl, posState, className, ariaLabel, numText, visible, pinRef, x, y }
+  const compassNodes = []; // pooled compass buttons
+  const spotlightState = { x: NaN, y: NaN, w: NaN, h: NaN, visible: false };
+  const previewState = { x: NaN, y: NaN, visible: false };
+  let activeDragPinId = null;
+  let pendingForceMeasure = false;
+  let scrollInstantTimer = 0;
+
+  const batcher = createReadWriteBatcher();
+
+  const layoutCache = createLayoutCache({
+    rootMargin: "140px 140px 140px 140px",
+    onInvalidate() {
+      scheduleUpdate(false);
+    },
+  });
+
   function resolvePinTarget(pin) {
-    if (!pin) return null;
-    if (pin.selector) {
-      const found = locate(pin.selector);
-      if (found) return found;
+    if (!pin || !pin.selector) return null;
+    const cached = targetCache.get(pin.id);
+    if (cached && cached.selector === pin.selector && cached.el && cached.el.isConnected) {
+      return cached.el;
     }
+    const found = locate(pin.selector);
+    if (found) {
+      targetCache.set(pin.id, { selector: pin.selector, el: found });
+      return found;
+    }
+    targetCache.delete(pin.id);
     return null;
   }
 
-  function pinCoords(pin) {
-    const target = resolvePinTarget(pin);
-    if (target) {
-      const r = target.getBoundingClientRect();
-      const rx = Number.isFinite(pin.relX) ? pin.relX : 0.92;
-      const ry = Number.isFinite(pin.relY) ? pin.relY : 0.12;
-      return {
-        x: r.left + r.width * rx,
-        y: r.top + r.height * ry,
-        rect: r,
-        target,
-      };
-    }
-    return {
-      x: (pin.pageX ?? 100) - (window.scrollX || 0),
-      y: (pin.pageY ?? 100) - (window.scrollY || 0),
-      rect: null,
-      target: null,
-    };
-  }
-
   function showPreview(pin, x, y) {
+    if (!pin) return;
     clear(previewCard);
     const title = pin.label || pin.selector || `#${pin.index || ""}`;
     const body =
@@ -71,20 +82,25 @@ export function createPinsLayer(root, { store, t, actions }) {
         })
       );
     }
-    previewCard.style.display = "block";
 
+    const vp = layoutCache.readViewport();
     const pw = 230;
-    const left = Math.max(10, Math.min(window.innerWidth - pw - 10, x + 16));
-    const top = Math.max(10, Math.min(window.innerHeight - 76, y - 42));
-    previewCard.style.left = `${Math.round(left)}px`;
-    previewCard.style.top = `${Math.round(top)}px`;
+    const left = Math.max(10, Math.min(vp.width - pw - 10, x + 16));
+    const top = Math.max(10, Math.min(vp.height - 76, y - 42));
+    applyTransformPos(previewCard, left, top, previewState);
+    if (!previewState.visible) {
+      previewCard.style.display = "block";
+      previewState.visible = true;
+    }
   }
 
   function hidePreview() {
+    if (!previewState.visible) return;
     previewCard.style.display = "none";
+    previewState.visible = false;
   }
 
-  function startPinDrag(ev, pin, btn) {
+  function startPinDrag(ev, rec) {
     if (ev.button !== 0) return;
     const startX = ev.clientX;
     const startY = ev.clientY;
@@ -92,17 +108,22 @@ export function createPinsLayer(root, { store, t, actions }) {
 
     const onMove = (mEv) => {
       if (!moved && Math.hypot(mEv.clientX - startX, mEv.clientY - startY) < 6) return;
-      moved = true;
-      hidePreview();
-      btn.style.left = `${Math.round(mEv.clientX)}px`;
-      btn.style.top = `${Math.round(mEv.clientY)}px`;
+      if (!moved) {
+        moved = true;
+        activeDragPinId = rec.pinRef.id;
+        hidePreview();
+      }
+      rec.x = mEv.clientX;
+      rec.y = mEv.clientY;
+      applyTransformPos(rec.btn, mEv.clientX, mEv.clientY, rec.posState);
     };
 
     const onUp = (uEv) => {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
+      activeDragPinId = null;
       if (!moved) {
-        actions.selectPin(pin.id);
+        actions.selectPin(rec.pinRef.id);
         return;
       }
       const nextTarget = pickPointAt(uEv.clientX, uEv.clientY);
@@ -110,7 +131,8 @@ export function createPinsLayer(root, { store, t, actions }) {
         const r = nextTarget.getBoundingClientRect();
         const relX = r.width > 0 ? Math.max(0.05, Math.min(0.98, (uEv.clientX - r.left) / r.width)) : 0.5;
         const relY = r.height > 0 ? Math.max(0.05, Math.min(0.95, (uEv.clientY - r.top) / r.height)) : 0.5;
-        actions.reanchorPin(pin.id, {
+        targetCache.set(rec.pinRef.id, { selector: cssPath(nextTarget), el: nextTarget });
+        actions.reanchorPin(rec.pinRef.id, {
           selector: cssPath(nextTarget),
           label: quickLabel(nextTarget),
           relX,
@@ -118,6 +140,8 @@ export function createPinsLayer(root, { store, t, actions }) {
           pageX: Math.round(uEv.clientX + (window.scrollX || 0)),
           pageY: Math.round(uEv.clientY + (window.scrollY || 0)),
         });
+      } else {
+        scheduleUpdate(true);
       }
     };
 
@@ -125,77 +149,248 @@ export function createPinsLayer(root, { store, t, actions }) {
     window.addEventListener("pointerup", onUp, true);
   }
 
-  function render() {
-    const state = store.getState();
-    clear(pinsWrap);
-    clear(compassWrap);
-    hidePreview();
+  function createPinNode(pin) {
+    const numEl = el("span", { class: "rl-pin-num", text: "" });
+    const headEl = el("span", { class: "rl-pin-head" }, [numEl]);
+    const motionEl = el("span", { class: "rl-pin-motion" }, [headEl]);
+    const btn = el("button", { class: "rl-pin", type: "button" }, [motionEl]);
+    const rec = {
+      btn,
+      numEl,
+      posState: { x: NaN, y: NaN },
+      className: "rl-pin",
+      ariaLabel: "",
+      numText: "",
+      visible: true,
+      pinRef: pin,
+      x: 0,
+      y: 0,
+    };
+    btn.addEventListener("mouseenter", () => {
+      if (activeDragPinId !== null) return;
+      showPreview(rec.pinRef, rec.x, rec.y);
+    });
+    btn.addEventListener("mouseleave", hidePreview);
+    btn.addEventListener("pointerdown", (ev) => startPinDrag(ev, rec));
+    return rec;
+  }
 
+  function pinClassName(pin, selectedPinId) {
+    let cls = "rl-pin";
+    if (pin.kind === "style") cls += " is-style";
+    if (pin.kind === "group") cls += " is-group";
+    if (pin.resolved) cls += " is-resolved";
+    if (pin.repro) cls += " has-repro";
+    if (selectedPinId === pin.id) cls += " is-selected";
+    return cls;
+  }
+
+  // ─── PHASE 1: READ-ONLY GEOMETRY PASS (ZERO DOM WRITES) ───
+  function readLayoutFrame(forceAll = false) {
+    const state = store.getState();
     if (state.pinsHidden || state.minimized) {
-      spotlightEl.style.display = "none";
+      layoutCache.syncTracked([]);
+      return { hidden: true };
+    }
+
+    const activePins = [];
+    const targets = [];
+    const targetByPin = new Map();
+    const activeIds = new Set();
+
+    for (let i = 0; i < state.pins.length; i += 1) {
+      const pin = state.pins[i];
+      if (!pin || pin.kind === "draw") continue;
+      activeIds.add(pin.id);
+      const target = resolvePinTarget(pin);
+      if (target) {
+        targets.push(target);
+        targetByPin.set(pin.id, target);
+      }
+      activePins.push({ pin, num: pin.index || i + 1, target });
+    }
+
+    // Prune target cache entries for deleted pins
+    for (const id of Array.from(targetCache.keys())) {
+      if (!activeIds.has(id)) targetCache.delete(id);
+    }
+
+    // Keep ResizeObserver & IntersectionObserver synced to active targets
+    layoutCache.syncTracked(targets);
+
+    const useForce = forceAll || pendingForceMeasure;
+    pendingForceMeasure = false;
+
+    // Single batched read pass (offscreen elements skip getBoundingClientRect)
+    const { viewport, rects } = layoutCache.measureBatch(targets, { forceAll: useForce });
+    const vw = viewport.width;
+    const vh = viewport.height;
+    const sx = viewport.scrollX;
+    const sy = viewport.scrollY;
+
+    let spotlightRect = null;
+    if (state.spotlightPinId) {
+      const spTarget = targetByPin.get(state.spotlightPinId) || null;
+      const spHit = spTarget ? rects.get(spTarget) : null;
+      if (spHit && spHit.rect) {
+        spotlightRect = spHit.rect;
+      }
+    }
+
+    const items = [];
+    const offscreen = [];
+
+    for (let i = 0; i < activePins.length; i += 1) {
+      const { pin, num, target } = activePins[i];
+      const measured = target ? rects.get(target) : null;
+      let x;
+      let y;
+      let offscreenByObserver = false;
+
+      if (measured && measured.rect) {
+        const r = measured.rect;
+        const rx = Number.isFinite(pin.relX) ? pin.relX : 0.92;
+        const ry = Number.isFinite(pin.relY) ? pin.relY : 0.12;
+        x = r.left + r.width * rx;
+        y = r.top + r.height * ry;
+        offscreenByObserver = measured.offscreen === true;
+      } else {
+        x = (pin.pageX ?? 100) - sx;
+        y = (pin.pageY ?? 100) - sy;
+      }
+
+      const inView = !offscreenByObserver && x >= 8 && x <= vw - 8 && y >= 8 && y <= vh - 8;
+      if (!inView) {
+        offscreen.push({ pin, num, x, y });
+      }
+      items.push({ pin, num, x, y, inView });
+    }
+
+    const clusters = clusterEdgePins(offscreen, { width: vw, height: vh });
+    return {
+      hidden: false,
+      selectedPinId: state.selectedPinId,
+      spotlightRect,
+      items,
+      clusters,
+      activeIds,
+    };
+  }
+
+  // ─── PHASE 2: WRITE-ONLY COMPOSITOR PASS (ZERO LAYOUT READS) ───
+  function writeLayoutFrame(frame) {
+    if (!frame) return;
+
+    if (frame.hidden) {
+      hidePreview();
+      if (spotlightState.visible) {
+        spotlightEl.style.display = "none";
+        spotlightState.visible = false;
+      }
+      for (const rec of pinNodes.values()) {
+        if (rec.visible) {
+          rec.btn.style.display = "none";
+          rec.visible = false;
+        }
+      }
+      for (const entry of compassNodes) {
+        if (entry.visible) {
+          entry.btn.style.display = "none";
+          entry.visible = false;
+        }
+      }
       return;
     }
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const offscreen = [];
-
-    if (state.spotlightPinId) {
-      const spPin = state.pins.find((p) => p.id === state.spotlightPinId);
-      const spPos = spPin ? pinCoords(spPin) : null;
-      if (spPos && spPos.rect) {
+    // Spotlight (transform: translate3d + width/height only on delta)
+    if (frame.spotlightRect) {
+      const r = frame.spotlightRect;
+      applyTransformBox(spotlightEl, r.left - 6, r.top - 6, r.width + 12, r.height + 12, spotlightState);
+      if (!spotlightState.visible) {
         spotlightEl.style.display = "block";
-        spotlightEl.style.left = `${Math.round(spPos.rect.left - 6)}px`;
-        spotlightEl.style.top = `${Math.round(spPos.rect.top - 6)}px`;
-        spotlightEl.style.width = `${Math.round(spPos.rect.width + 12)}px`;
-        spotlightEl.style.height = `${Math.round(spPos.rect.height + 12)}px`;
-      } else {
-        spotlightEl.style.display = "none";
+        spotlightState.visible = true;
       }
-    } else {
+    } else if (spotlightState.visible) {
       spotlightEl.style.display = "none";
+      spotlightState.visible = false;
     }
 
-    state.pins.forEach((pin, i) => {
-      if (pin.kind === "draw") return;
-      const num = pin.index || i + 1;
-      const pos = pinCoords(pin);
-      const inView = pos.x >= 8 && pos.x <= vw - 8 && pos.y >= 8 && pos.y <= vh - 8;
+    // Remove DOM nodes for deleted pins
+    for (const [id, rec] of Array.from(pinNodes.entries())) {
+      if (!frame.activeIds.has(id)) {
+        rec.btn.remove();
+        pinNodes.delete(id);
+      }
+    }
+
+    // Reconcile visible pins (transform: translate3d only; offscreen pins skipped!)
+    const newFragment = document.createDocumentFragment();
+    let hasNewNodes = false;
+
+    for (let i = 0; i < frame.items.length; i += 1) {
+      const { pin, num, x, y, inView } = frame.items[i];
+      const existing = pinNodes.get(pin.id);
 
       if (!inView) {
-        offscreen.push({ pin, num, x: pos.x, y: pos.y });
-        return;
+        // Offscreen pin: hide without mutating transform
+        if (existing && existing.visible) {
+          existing.btn.style.display = "none";
+          existing.visible = false;
+        }
+        continue;
       }
 
-      const cls = ["rl-pin"];
-      if (pin.kind === "style") cls.push("is-style");
-      if (pin.kind === "group") cls.push("is-group");
-      if (pin.resolved) cls.push("is-resolved");
-      if (pin.repro) cls.push("has-repro");
-      if (state.selectedPinId === pin.id) cls.push("is-selected");
+      let rec = existing;
+      if (!rec) {
+        rec = createPinNode(pin);
+        pinNodes.set(pin.id, rec);
+        newFragment.appendChild(rec.btn);
+        hasNewNodes = true;
+      }
 
-      const btn = el("button", {
-        class: cls.join(" "),
-        type: "button",
-        "aria-label": tr("pinAriaLabel", "Pin {n}: {label}", { n: num, label: pin.label || pin.selector || "" }),
-        style: {
-          left: `${Math.round(pos.x)}px`,
-          top: `${Math.round(pos.y)}px`,
-        },
-        onMouseenter: () => showPreview(pin, pos.x, pos.y),
-        onMouseleave: hidePreview,
-      }, [
-        el("span", { class: "rl-pin-head" }, [
-          el("span", { class: "rl-pin-num", text: String(num) }),
-        ]),
-      ]);
+      rec.pinRef = pin;
 
-      btn.addEventListener("pointerdown", (ev) => startPinDrag(ev, pin, btn));
-      pinsWrap.appendChild(btn);
-    });
+      const nextCls = pinClassName(pin, frame.selectedPinId);
+      if (rec.className !== nextCls) {
+        rec.btn.className = nextCls;
+        rec.className = nextCls;
+      }
 
-    const clusters = clusterEdgePins(offscreen, { width: vw, height: vh });
-    for (const cluster of clusters) {
+      const nextNumText = String(num);
+      if (rec.numText !== nextNumText) {
+        rec.numEl.textContent = nextNumText;
+        rec.numText = nextNumText;
+      }
+
+      const nextAria = tr("pinAriaLabel", "Pin {n}: {label}", { n: num, label: pin.label || pin.selector || "" });
+      if (rec.ariaLabel !== nextAria) {
+        rec.btn.setAttribute("aria-label", nextAria);
+        rec.ariaLabel = nextAria;
+      }
+
+      if (!rec.visible) {
+        rec.btn.style.display = "";
+        rec.visible = true;
+      }
+
+      if (activeDragPinId !== pin.id) {
+        rec.x = x;
+        rec.y = y;
+        applyTransformPos(rec.btn, x, y, rec.posState);
+      }
+    }
+
+    if (hasNewNodes) {
+      pinsWrap.appendChild(newFragment);
+    }
+
+    // Reconcile offscreen compass chips via pooled buttons + translate3d
+    const clusters = frame.clusters;
+    const compassFrag = document.createDocumentFragment();
+    let hasNewCompass = false;
+
+    for (let i = 0; i < clusters.length; i += 1) {
+      const cluster = clusters[i];
       const arrow =
         cluster.side === "top"
           ? "↑"
@@ -210,44 +405,118 @@ export function createPinsLayer(root, { store, t, actions }) {
           ? `${arrow} #${firstPin.index || 1}`
           : `${arrow} ${tr("pinsCount", "{n} pins", { n: cluster.pins.length })}`;
 
-      compassWrap.appendChild(
-        el("button", {
-          class: "rl-compass",
-          type: "button",
-          text: label,
-          style: {
-            left: `${Math.round(cluster.x)}px`,
-            top: `${Math.round(cluster.y)}px`,
-          },
-          onClick: () => actions.jumpToPin(firstPin.id),
-        })
-      );
+      let entry = compassNodes[i];
+      if (!entry) {
+        const btn = el("button", { class: "rl-compass", type: "button", text: label });
+        entry = { btn, posState: { x: NaN, y: NaN }, label, targetPinId: firstPin.id, visible: true };
+        btn.addEventListener("click", () => {
+          if (entry.targetPinId) actions.jumpToPin(entry.targetPinId);
+        });
+        compassNodes.push(entry);
+        compassFrag.appendChild(btn);
+        hasNewCompass = true;
+      }
+
+      entry.targetPinId = firstPin.id;
+      if (entry.label !== label) {
+        entry.btn.textContent = label;
+        entry.label = label;
+      }
+      if (!entry.visible) {
+        entry.btn.style.display = "";
+        entry.visible = true;
+      }
+      applyTransformPos(entry.btn, cluster.x, cluster.y, entry.posState);
+    }
+
+    if (hasNewCompass) {
+      compassWrap.appendChild(compassFrag);
+    }
+
+    for (let i = clusters.length; i < compassNodes.length; i += 1) {
+      const entry = compassNodes[i];
+      if (entry.visible) {
+        entry.btn.style.display = "none";
+        entry.visible = false;
+      }
     }
   }
 
-  const renderScheduler = createFrameScheduler(render, 60);
-
-  function scheduleRender() {
-    const state = store.getState();
-    if (state.pinsHidden || state.minimized || !state.pins.some((p) => p.kind !== "draw")) return;
-    renderScheduler.schedule();
+  function renderNow(forceAll = true) {
+    batcher.cancel("pins");
+    const frame = readLayoutFrame(forceAll);
+    writeLayoutFrame(frame);
   }
 
-  window.addEventListener("scroll", scheduleRender, { passive: true, capture: true });
-  window.addEventListener("resize", scheduleRender, { passive: true });
+  function scheduleUpdate(forceAll = false) {
+    const state = store.getState();
+    if (state.pinsHidden || state.minimized || !state.pins.some((p) => p.kind !== "draw")) return;
+    if (forceAll) pendingForceMeasure = true;
+    batcher.schedule(
+      "pins",
+      () => readLayoutFrame(false),
+      (frame) => writeLayoutFrame(frame)
+    );
+  }
+
+  function markSpotlightInstant() {
+    if (!spotlightState.visible) return;
+    spotlightEl.classList.add("is-instant");
+    if (scrollInstantTimer) clearTimeout(scrollInstantTimer);
+    scrollInstantTimer = setTimeout(() => {
+      scrollInstantTimer = 0;
+      spotlightEl.classList.remove("is-instant");
+    }, 120);
+  }
+
+  function onScroll(ev) {
+    const target = ev?.target;
+    if (
+      target &&
+      target !== document &&
+      target !== window &&
+      target !== document.documentElement &&
+      target !== document.body
+    ) {
+      // Nested scrollable container: invalidate only pins inside it
+      layoutCache.invalidateWithin(target);
+    }
+    hidePreview();
+    markSpotlightInstant();
+    scheduleUpdate(false);
+  }
+
+  function onResize() {
+    layoutCache.invalidateAll();
+    hidePreview();
+    markSpotlightInstant();
+    scheduleUpdate(true);
+  }
+
+  window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+  window.addEventListener("resize", onResize, { passive: true });
   const unsub = store.subscribe(() => {
-    renderScheduler.cancel();
-    render();
+    hidePreview();
+    renderNow(true);
   });
-  render();
+  renderNow(true);
 
   return {
-    render,
+    render: () => renderNow(true),
+    getCacheStats: () => layoutCache.getStats(),
     destroy() {
       unsub();
-      renderScheduler.cancel();
-      window.removeEventListener("scroll", scheduleRender, { capture: true });
-      window.removeEventListener("resize", scheduleRender);
+      if (scrollInstantTimer) {
+        clearTimeout(scrollInstantTimer);
+        scrollInstantTimer = 0;
+      }
+      batcher.cancel();
+      layoutCache.destroy();
+      targetCache.clear();
+      pinNodes.clear();
+      compassNodes.length = 0;
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", onResize);
       layer.remove();
     },
   };

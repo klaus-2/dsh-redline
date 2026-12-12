@@ -27,6 +27,7 @@ const MODULES = [
   "core/dock-layout.js",
   "core/hyperframes.js",
   "core/raf.js",
+  "core/layout-cache.js",
   "ui/icons.js",
   "ui/dom-builder.js",
   "ui/tour-toasts.js",

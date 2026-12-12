@@ -176,14 +176,19 @@
 }
 
 @keyframes rl-pin-pop {
-  0% { opacity: 0; transform: translate(-50%, -100%) scale(0.45); }
-  70% { opacity: 1; transform: translate(-50%, -100%) scale(1.08); }
-  100% { opacity: 1; transform: translate(-50%, -100%) scale(1); }
+  0% { opacity: 0; transform: scale(0.45); }
+  70% { opacity: 1; transform: scale(1.08); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes rl-preview-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes rl-radar {
-  0% { opacity: 0.9; transform: scale(0.92); }
-  100% { opacity: 0; transform: scale(1.38); }
+  0% { opacity: 0.9; scale: 0.92; }
+  100% { opacity: 0; scale: 1.38; }
 }
 
 @keyframes rl-ribbon-in {
@@ -855,10 +860,17 @@
 
 .rl-reticle {
   position: fixed;
+  top: 0;
+  left: 0;
   border: 1px solid var(--rl-ink);
   background: rgba(225, 29, 46, 0.06);
   pointer-events: none;
-  transition: top 70ms linear, left 70ms linear, width 70ms linear, height 70ms linear;
+  will-change: transform;
+  transition: transform 70ms linear, width 70ms linear, height 70ms linear;
+}
+
+.rl-reticle.is-instant {
+  transition: none;
 }
 
 .rl-reticle.is-group {
@@ -886,6 +898,8 @@
 
 .rl-loupe {
   position: fixed;
+  top: 0;
+  left: 0;
   padding: 5px 9px;
   border-radius: 8px;
   background: var(--rl-bg-solid);
@@ -896,6 +910,7 @@
   gap: 1px;
   max-width: 390px;
   pointer-events: none;
+  will-change: transform;
 }
 
 .rl-loupe-row1 {
@@ -947,6 +962,8 @@
 
 .rl-band {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
   display: grid;
   place-items: center;
@@ -978,18 +995,24 @@
 
 .rl-guide {
   position: fixed;
+  top: 0;
+  left: 0;
   background: var(--rl-ink);
   pointer-events: none;
 }
 
 .rl-guide-ext {
   position: fixed;
+  top: 0;
+  left: 0;
   border-color: rgba(225, 29, 46, 0.45);
   pointer-events: none;
 }
 
 .rl-guide-label {
   position: fixed;
+  top: 0;
+  left: 0;
   padding: 2px 5px;
   border-radius: 4px;
   background: var(--rl-ink);
@@ -997,16 +1020,18 @@
   font-family: var(--rl-font-mono);
   font-size: 10px;
   font-weight: 600;
-  transform: translate(-50%, -50%);
   pointer-events: none;
   white-space: nowrap;
 }
 
 .rl-radar-ring {
   position: fixed;
+  top: 0;
+  left: 0;
   border: 2px solid var(--rl-ink);
   border-radius: 8px;
   pointer-events: none;
+  transform-origin: center center;
   animation: rl-radar 750ms var(--rl-ease) forwards;
 }
 
@@ -1018,6 +1043,8 @@
 
 .rl-group-outline {
   position: fixed;
+  top: 0;
+  left: 0;
   border: 1.5px solid var(--rl-sky);
   background: rgba(56, 189, 248, 0.1);
   border-radius: 4px;
@@ -1050,29 +1077,50 @@
 
 .rl-spotlight {
   position: fixed;
+  top: 0;
+  left: 0;
   border-radius: 8px;
   box-shadow: 0 0 0 9999px rgba(7, 9, 13, 0.62), 0 0 0 2px var(--rl-ink);
   pointer-events: none;
   z-index: 25;
-  transition: all 220ms var(--rl-ease);
+  will-change: transform;
+  transition: transform 140ms var(--rl-ease), width 140ms var(--rl-ease), height 140ms var(--rl-ease);
+}
+
+.rl-spotlight.is-instant {
+  transition: none;
 }
 
 .rl-pin {
   position: fixed;
+  top: 0;
+  left: 0;
+  margin-left: -14px;
+  margin-top: -32px;
   pointer-events: auto;
-  transform: translate(-50%, -100%);
   width: 28px;
   height: 32px;
   display: grid;
   place-items: start center;
   cursor: pointer;
+  will-change: transform;
+  contain: layout style;
+}
+
+.rl-pin-motion {
+  display: grid;
+  place-items: start center;
+  transform-origin: 50% 100%;
   animation: rl-pin-pop 280ms var(--rl-spring);
   transition: transform 150ms var(--rl-ease), filter 150ms var(--rl-ease);
 }
 
 .rl-pin:hover {
-  transform: translate(-50%, -106%) scale(1.08);
   z-index: 5;
+}
+
+.rl-pin:hover .rl-pin-motion {
+  transform: translateY(-2px) scale(1.08);
 }
 
 .rl-pin-head {
@@ -1124,6 +1172,8 @@
 
 .rl-pin-preview {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: 55;
   pointer-events: none;
   max-width: 250px;
@@ -1132,7 +1182,8 @@
   background: var(--rl-bg-solid);
   border: 1px solid var(--rl-border-strong);
   box-shadow: var(--rl-shadow-card);
-  animation: rl-enter-up 140ms var(--rl-ease);
+  will-change: transform;
+  animation: rl-preview-fade 120ms var(--rl-ease);
 }
 
 .rl-pin-preview-title {
@@ -1157,6 +1208,8 @@
 
 .rl-compass {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: 42;
   pointer-events: auto;
   padding: 5px 10px;
@@ -1172,12 +1225,13 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--rl-text);
-  transition: border-color 140ms var(--rl-ease), transform 140ms var(--rl-ease);
+  will-change: transform;
+  transition: border-color 140ms var(--rl-ease), scale 140ms var(--rl-ease);
 }
 
 .rl-compass:hover {
   border-color: var(--rl-ink);
-  transform: scale(1.04);
+  scale: 1.04;
 }
 
 .rl-card {
@@ -5675,6 +5729,8 @@
 
 .rl-lo-frame {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
   border-radius: 3px;
 }
@@ -5691,6 +5747,8 @@
 
 .rl-lo-track {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
 }
 
@@ -5733,6 +5791,8 @@
 
 .rl-lo-gap {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
   display: grid;
   place-items: center;
@@ -5768,6 +5828,8 @@
 
 .rl-lo-flex-item {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
   border: 1px dashed rgba(14, 165, 233, 0.55);
   background: rgba(14, 165, 233, 0.05);
@@ -5776,6 +5838,8 @@
 
 .rl-lo-axis-line {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
 }
 
@@ -5789,6 +5853,8 @@
 
 .rl-lo-summary {
   position: fixed;
+  top: 0;
+  left: 0;
   pointer-events: none;
   padding: 3px 7px;
   border-radius: 5px;
