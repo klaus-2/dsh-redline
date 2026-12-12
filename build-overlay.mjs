@@ -18,6 +18,7 @@ const MODULES = [
   "core/workbench-engine.js",
   "core/state-simulator.js",
   "core/draw-engine.js",
+  "core/draw-snap.js",
   "core/capture.js",
   "core/repro-recorder.js",
   "core/baseline-diff.js",

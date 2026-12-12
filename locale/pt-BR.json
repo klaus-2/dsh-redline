@@ -738,5 +738,20 @@
   "auditGroupDesktop": "Apenas Desktop · 1440px",
   "auditGroupBoth": "Ambos · 390px & 1440px",
   "auditPreviewMobile": "Ver em 390px",
-  "auditResetViewport": "Voltar 1440px"
+  "auditResetViewport": "Voltar 1440px",
+  "drawStepsPanelAria": "Notas vinculadas aos passos",
+  "drawStepNotesTitle": "Notas dos passos ({n})",
+  "drawRedactTitle": "Regiões censuradas",
+  "drawRedactCount": "{n} censuradas",
+  "drawStepNotePlaceholder": "Descreva o passo #{n} para o agente…",
+  "drawRedactHint": "Regiões sensíveis serão pixeladas de forma irreversível antes de enviar o print.",
+  "drawStepArrowHint": "Seta numerada vinculada às notas do agente (1, 2, 3)",
+  "drawStepArrow": "Seta numerada",
+  "drawRedactToolHint": "Blur / Censurar dados sensíveis (clique no elemento ou arraste)",
+  "drawRedactTool": "Blur / Censurar",
+  "drawRedactMosaic": "Blur / Mosaico",
+  "drawRedactSolid": "Tarja sólida",
+  "drawSnapOnHint": "Snap inteligente ao DOM ATIVO (segure Alt para ignorar)",
+  "drawSnapOffHint": "Snap inteligente ao DOM INATIVO (clique para ativar)",
+  "drawSnapLabel": "Snap inteligente ao DOM"
 }

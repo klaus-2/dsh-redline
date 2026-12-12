@@ -738,5 +738,20 @@
   "auditGroupDesktop": "Только Десктоп · 1440px",
   "auditGroupBoth": "Оба · 390px и 1440px",
   "auditPreviewMobile": "Вид 390px",
-  "auditResetViewport": "Сбросить 1440px"
+  "auditResetViewport": "Сбросить 1440px",
+  "drawStepsPanelAria": "Заметки к нумерованным шагам",
+  "drawStepNotesTitle": "Заметки шагов ({n})",
+  "drawRedactTitle": "Скрытые области",
+  "drawRedactCount": "{n} скрыто",
+  "drawStepNotePlaceholder": "Опишите шаг #{n} для агента…",
+  "drawRedactHint": "Конфиденциальные области будут необратимо пикселизированы перед отправкой скриншота.",
+  "drawStepArrowHint": "Нумерованная стрелка с заметкой для агента (1, 2, 3)",
+  "drawStepArrow": "Нумерованная стрелка",
+  "drawRedactToolHint": "Размытие / Скрытие данных (клик по элементу или выделение)",
+  "drawRedactTool": "Размытие / Скрытие",
+  "drawRedactMosaic": "Размытие / Мозаика",
+  "drawRedactSolid": "Сплошная плашка",
+  "drawSnapOnHint": "Умная привязка к DOM ВКЛ (удерживайте Alt для отключения)",
+  "drawSnapOffHint": "Умная привязка к DOM ВЫКЛ (нажмите для включения)",
+  "drawSnapLabel": "Привязка к DOM"
 }

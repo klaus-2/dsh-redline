@@ -3,6 +3,7 @@ import { snapAngle } from "./geometry.js";
 export const SHAPE_DEFS = Object.freeze([
   { id: "line", icon: "line", labelKey: "drawLine", fallback: "Line" },
   { id: "arrow", icon: "arrow", labelKey: "drawArrow", fallback: "Arrow" },
+  { id: "stepArrow", icon: "stepArrow", labelKey: "drawStepArrow", fallback: "Numbered arrow" },
   { id: "rect", icon: "rect", labelKey: "drawRect", fallback: "Rectangle" },
   { id: "ellipse", icon: "ellipse", labelKey: "drawCircle", fallback: "Ellipse" },
   { id: "step", icon: "step", labelKey: "drawStep", fallback: "Step badge" },
@@ -69,11 +70,12 @@ export function itemBBox(item) {
     }
     return { x: minX, y: minY, w: Math.max(4, maxX - minX), h: Math.max(4, maxY - minY) };
   }
-  if (item.type === "line" || item.type === "arrow") {
-    let minX = Math.min(item.x1, item.x2);
-    let minY = Math.min(item.y1, item.y2);
-    let maxX = Math.max(item.x1, item.x2);
-    let maxY = Math.max(item.y1, item.y2);
+  if (item.type === "line" || item.type === "arrow" || item.type === "stepArrow") {
+    const pad = item.type === "stepArrow" ? (item.radius || 14) : 0;
+    let minX = Math.min(item.x1 - pad, item.x2);
+    let minY = Math.min(item.y1 - pad, item.y2);
+    let maxX = Math.max(item.x1 + pad, item.x2);
+    let maxY = Math.max(item.y1 + pad, item.y2);
     if (item.curved && Number.isFinite(item.cx) && Number.isFinite(item.cy)) {
       const mid = quadPoint(item.x1, item.y1, item.cx, item.cy, item.x2, item.y2, 0.5);
       minX = Math.min(minX, mid.x);
@@ -83,7 +85,7 @@ export function itemBBox(item) {
     }
     return { x: minX, y: minY, w: Math.max(4, maxX - minX), h: Math.max(4, maxY - minY) };
   }
-  if (item.type === "rect" || item.type === "ellipse") {
+  if (item.type === "rect" || item.type === "ellipse" || item.type === "redact") {
     const x = item.w >= 0 ? item.x : item.x + item.w;
     const y = item.h >= 0 ? item.y : item.y + item.h;
     return { x, y, w: Math.abs(item.w), h: Math.abs(item.h) };
@@ -104,7 +106,7 @@ export function itemBBox(item) {
 
 export function itemHandles(item) {
   if (!item) return [];
-  if (item.type === "line" || item.type === "arrow") {
+  if (item.type === "line" || item.type === "arrow" || item.type === "stepArrow") {
     let mx = (item.x1 + item.x2) / 2;
     let my = (item.y1 + item.y2) / 2;
     if (item.curved && Number.isFinite(item.cx) && Number.isFinite(item.cy)) {
@@ -117,7 +119,7 @@ export function itemHandles(item) {
       { id: "p2", x: item.x2, y: item.y2 },
     ];
   }
-  if (item.type === "rect" || item.type === "ellipse") {
+  if (item.type === "rect" || item.type === "ellipse" || item.type === "redact") {
     const b = itemBBox(item);
     return [
       { id: "nw", x: b.x, y: b.y },
@@ -161,7 +163,11 @@ export function drawHit(item, px, py, tol = 10) {
     return false;
   }
 
-  if (item.type === "line" || item.type === "arrow") {
+  if (item.type === "line" || item.type === "arrow" || item.type === "stepArrow") {
+    if (item.type === "stepArrow") {
+      const r = (item.radius || 14) + 5;
+      if (Math.hypot(px - item.x1, py - item.y1) <= r) return true;
+    }
     if (item.curved && Number.isFinite(item.cx) && Number.isFinite(item.cy)) {
       let prev = { x: item.x1, y: item.y1 };
       for (let i = 1; i <= 20; i++) {
@@ -172,6 +178,11 @@ export function drawHit(item, px, py, tol = 10) {
       return false;
     }
     return distToSegment(px, py, item.x1, item.y1, item.x2, item.y2) <= pad;
+  }
+
+  if (item.type === "redact") {
+    const b = itemBBox(item);
+    return px >= b.x - 4 && px <= b.x + b.w + 4 && py >= b.y - 4 && py <= b.y + b.h + 4;
   }
 
   if (item.type === "rect") {
@@ -219,7 +230,7 @@ export function moveDrawItem(item, dx, dy) {
   const copy = JSON.parse(JSON.stringify(item));
   if (copy.type === "stroke") {
     copy.points = (copy.points || []).map((p) => ({ x: p.x + dx, y: p.y + dy }));
-  } else if (copy.type === "line" || copy.type === "arrow") {
+  } else if (copy.type === "line" || copy.type === "arrow" || copy.type === "stepArrow") {
     copy.x1 += dx;
     copy.y1 += dy;
     copy.x2 += dx;
@@ -237,7 +248,7 @@ export function moveDrawItem(item, dx, dy) {
 
 export function applyResize(item, handleId, px, py, shiftKey = false) {
   const copy = JSON.parse(JSON.stringify(item));
-  if (copy.type === "line" || copy.type === "arrow") {
+  if (copy.type === "line" || copy.type === "arrow" || copy.type === "stepArrow") {
     if (handleId === "p1" || handleId === "start") {
       const snapped = shiftKey ? snapAngle({ x: copy.x2, y: copy.y2 }, { x: px, y: py }) : { x: px, y: py };
       copy.x1 = snapped.x;
@@ -255,7 +266,7 @@ export function applyResize(item, handleId, px, py, shiftKey = false) {
     return copy;
   }
 
-  if (copy.type === "rect" || copy.type === "ellipse") {
+  if (copy.type === "rect" || copy.type === "ellipse" || copy.type === "redact") {
     const b = itemBBox(copy);
     let x1 = b.x;
     let y1 = b.y;
@@ -297,6 +308,48 @@ function drawRoundedRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+function renderStepBadgeAndNote(ctx, cx, cy, stepNum, color, radius, noteText, sideDir = 1) {
+  const r = radius || 14;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(13, 14, 18, 0.9)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.fillStyle = color === "#f5f4f0" || color === "#f59e0b" ? "#111216" : "#ffffff";
+  ctx.font = '700 13px "JetBrains Mono", ui-monospace, monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(stepNum), cx, cy + 0.5);
+
+  const cleanNote = String(noteText || "").trim();
+  if (cleanNote) {
+    const label = cleanNote.length > 34 ? `${cleanNote.slice(0, 33)}…` : cleanNote;
+    ctx.font = '600 11.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    const tw = ctx.measureText(label).width;
+    const padX = 8;
+    const boxW = tw + padX * 2;
+    const boxH = 22;
+    const gap = r + 6;
+    const bx = sideDir < 0 ? cx - gap - boxW : cx + gap;
+    const by = cy - boxH / 2;
+    drawRoundedRectPath(ctx, bx, by, boxW, boxH, 6);
+    ctx.fillStyle = "rgba(13, 15, 20, 0.92)";
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.fillStyle = "#f5f4f0";
+    ctx.textAlign = "start";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, bx + padX, cy + 0.5);
+  }
+  ctx.restore();
+}
+
 export function renderDrawItem(ctx, item, opts = {}) {
   if (!ctx || !item) return;
   const color = item.color || "#e11d2e";
@@ -327,7 +380,7 @@ export function renderDrawItem(ctx, item, opts = {}) {
       ctx.lineTo(last.x, last.y);
       ctx.stroke();
     }
-  } else if (item.type === "line" || item.type === "arrow") {
+  } else if (item.type === "line" || item.type === "arrow" || item.type === "stepArrow") {
     const isCurved = Boolean(item.curved && Number.isFinite(item.cx) && Number.isFinite(item.cy));
     ctx.beginPath();
     ctx.moveTo(item.x1, item.y1);
@@ -338,7 +391,7 @@ export function renderDrawItem(ctx, item, opts = {}) {
     }
     ctx.stroke();
 
-    if (item.type === "arrow") {
+    if (item.type === "arrow" || item.type === "stepArrow") {
       const angle = isCurved
         ? Math.atan2(item.y2 - item.cy, item.x2 - item.cx)
         : Math.atan2(item.y2 - item.y1, item.x2 - item.x1);
@@ -349,6 +402,62 @@ export function renderDrawItem(ctx, item, opts = {}) {
       ctx.lineTo(item.x2 - headLen * Math.cos(angle + Math.PI / 6.5), item.y2 - headLen * Math.sin(angle + Math.PI / 6.5));
       ctx.closePath();
       ctx.fill();
+    }
+
+    if (item.type === "stepArrow") {
+      renderStepBadgeAndNote(ctx, item.x1, item.y1, item.step ?? 1, color, item.radius || 14, item.note, item.x2 >= item.x1 ? -1 : 1);
+    }
+  } else if (item.type === "redact") {
+    const b = itemBBox(item);
+    if (opts.forComposite) {
+      // Underlying captured screenshot pixels are already irreversibly pixelated/blacked out.
+      // Draw only a subtle crisp privacy frame on the overlay composite layer.
+      ctx.save();
+      drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 5);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.save();
+      drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 6);
+      ctx.clip();
+      if (item.redactMode === "solid") {
+        ctx.fillStyle = "#0e1016";
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+      } else {
+        // Live high-opacity mosaic censorship preview over the DOM
+        const tile = 9;
+        const cols = Math.ceil(b.w / tile);
+        const rows = Math.ceil(b.h / tile);
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) {
+            const hash = ((r * 37 + c * 17) ^ (r + c)) % 4;
+            ctx.fillStyle =
+              hash === 0 ? "#12151e" :
+              hash === 1 ? "#202636" :
+              hash === 2 ? "#181c28" :
+              "#2a3144";
+            ctx.fillRect(b.x + c * tile, b.y + r * tile, tile, tile);
+          }
+        }
+      }
+      if (b.w >= 52 && b.h >= 18) {
+        ctx.fillStyle = "rgba(243, 242, 238, 0.72)";
+        ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(item.redactMode === "solid" ? "REDACTED" : "BLUR", b.x + b.w / 2, b.y + b.h / 2);
+      }
+      ctx.restore();
+      ctx.save();
+      drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 6);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.7)";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
     }
   } else if (item.type === "rect") {
     const b = itemBBox(item);
@@ -368,20 +477,7 @@ export function renderDrawItem(ctx, item, opts = {}) {
     ctx.restore();
     ctx.stroke();
   } else if (item.type === "step") {
-    const r = item.radius || 14;
-    ctx.beginPath();
-    ctx.arc(item.x, item.y, r + 2, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(13, 14, 18, 0.85)";
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(item.x, item.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.fillStyle = color === "#f5f4f0" || color === "#f59e0b" ? "#111216" : "#ffffff";
-    ctx.font = '700 13px "JetBrains Mono", ui-monospace, monospace';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(String(item.step ?? 1), item.x, item.y + 0.5);
+    renderStepBadgeAndNote(ctx, item.x, item.y, item.step ?? 1, color, item.radius || 14, item.note, 1);
   } else if (item.type === "text") {
     const text = String(item.text || "");
     if (text) {
@@ -396,7 +492,7 @@ export function renderDrawItem(ctx, item, opts = {}) {
 
   if (opts.selected) {
     ctx.save();
-    if (item.type !== "line" && item.type !== "arrow") {
+    if (item.type !== "line" && item.type !== "arrow" && item.type !== "stepArrow") {
       const b = itemBBox(item);
       ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 1.25;
@@ -416,6 +512,12 @@ export function renderDrawItem(ctx, item, opts = {}) {
         ctx.fillRect(-4.5, -4.5, 9, 9);
         ctx.strokeRect(-4.5, -4.5, 9, 9);
         ctx.restore();
+      } else if (item.type === "stepArrow" && h.id === "p1") {
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, (item.radius || 14) + 3.5, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#38bdf8";
+        ctx.stroke();
       } else if (h.id === "p1" || h.id === "p2") {
         ctx.beginPath();
         ctx.arc(h.x, h.y, 5.5, 0, Math.PI * 2);
@@ -482,7 +584,7 @@ export function createDrawDocument() {
     nextStepNumber() {
       let max = 0;
       for (const it of items) {
-        if (it.type === "step" && Number.isFinite(it.step)) {
+        if ((it.type === "step" || it.type === "stepArrow") && Number.isFinite(it.step)) {
           max = Math.max(max, it.step);
         }
       }
@@ -509,7 +611,16 @@ export function createDrawDocument() {
       const idx = items.findIndex((x) => x.id === id);
       if (idx === -1) return false;
       pushUndo();
+      const removed = items[idx];
       items.splice(idx, 1);
+      if (removed && (removed.type === "step" || removed.type === "stepArrow")) {
+        let num = 1;
+        for (const it of items) {
+          if (it.type === "step" || it.type === "stepArrow") {
+            it.step = num++;
+          }
+        }
+      }
       if (selectedId === id) selectedId = null;
       return true;
     },

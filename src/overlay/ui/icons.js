@@ -51,4 +51,7 @@ export const ICONS = Object.freeze({
   upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
   more: '<circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+  redact: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v14M13 5v14M18 5v14M3 10h18M3 14h18" opacity="0.65"/><path d="m3 19 18-14"/>',
+  magnet: '<path d="M6 15V7a6 6 0 0 1 12 0v8"/><path d="M6 15a2 2 0 0 0 4 0v-4M14 11v4a2 2 0 0 0 4 0"/><path d="M6 11h4M14 11h4"/>',
+  stepArrow: '<circle cx="6.5" cy="17.5" r="3.5"/><path d="M9.5 14.5 19 5M13 5h6v6"/>',
 });

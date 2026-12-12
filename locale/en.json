@@ -738,5 +738,20 @@
   "auditGroupDesktop": "Desktop · 1440px only",
   "auditGroupBoth": "Both · 390px & 1440px",
   "auditPreviewMobile": "Preview 390px",
-  "auditResetViewport": "Reset 1440px"
+  "auditResetViewport": "Reset 1440px",
+  "drawStepsPanelAria": "Linked Step Notes",
+  "drawStepNotesTitle": "Step Notes ({n})",
+  "drawRedactTitle": "Redacted Regions",
+  "drawRedactCount": "{n} blurred",
+  "drawStepNotePlaceholder": "Describe step #{n} for agent…",
+  "drawRedactHint": "Sensitive regions will be irreversibly pixelated before sending the screenshot.",
+  "drawStepArrowHint": "Numbered arrow linked to agent notes (1, 2, 3)",
+  "drawStepArrow": "Numbered arrow",
+  "drawRedactToolHint": "Blur / Redact sensitive data (click element or drag box)",
+  "drawRedactTool": "Blur / Redact",
+  "drawRedactMosaic": "Blur / Mosaic",
+  "drawRedactSolid": "Solid Blackout",
+  "drawSnapOnHint": "Smart DOM Snap ON (hold Alt to bypass)",
+  "drawSnapOffHint": "Smart DOM Snap OFF (click to enable)",
+  "drawSnapLabel": "Smart DOM Snap"
 }

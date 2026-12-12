@@ -1,4 +1,5 @@
 import { isOverlayNode } from "./dom.js";
+import { applyRedactionsToCanvas } from "./draw-snap.js";
 
 export const CAPTURE_PRESETS = Object.freeze({
   fast: { name: "fast", scale: 1, quality: 0.72, maxEdge: 900 },
@@ -290,6 +291,9 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
 
   try {
     const canvas = outcome.value;
+    if (Array.isArray(options.redactions) && options.redactions.length > 0 && width > 0) {
+      applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
+    }
     if (typeof sketchDataUrl === "string" && sketchDataUrl !== "") {
       const sketch = await loadImageElement(sketchDataUrl);
       const sketchWidth = sketch.naturalWidth || sketch.width;

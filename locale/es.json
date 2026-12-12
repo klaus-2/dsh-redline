@@ -738,5 +738,20 @@
   "auditGroupDesktop": "Solo Escritorio · 1440px",
   "auditGroupBoth": "Ambos · 390px y 1440px",
   "auditPreviewMobile": "Vista 390px",
-  "auditResetViewport": "Restablecer 1440px"
+  "auditResetViewport": "Restablecer 1440px",
+  "drawStepsPanelAria": "Notas vinculadas a pasos",
+  "drawStepNotesTitle": "Notas de pasos ({n})",
+  "drawRedactTitle": "Regiones censuradas",
+  "drawRedactCount": "{n} difuminadas",
+  "drawStepNotePlaceholder": "Describe el paso #{n} para el agente…",
+  "drawRedactHint": "Las regiones sensibles se pixelarán de forma irreversible antes de enviar la captura.",
+  "drawStepArrowHint": "Flecha numerada vinculada a notas del agente (1, 2, 3)",
+  "drawStepArrow": "Flecha numerada",
+  "drawRedactToolHint": "Difuminar / Censurar datos sensibles (clic en elemento o arrastrar)",
+  "drawRedactTool": "Difuminar / Censurar",
+  "drawRedactMosaic": "Difuminado / Mosaico",
+  "drawRedactSolid": "Bloqueo sólido",
+  "drawSnapOnHint": "Ajuste inteligente al DOM ACTIVO (mantén Alt para omitir)",
+  "drawSnapOffHint": "Ajuste inteligente al DOM INACTIVO (clic para activar)",
+  "drawSnapLabel": "Ajuste inteligente al DOM"
 }

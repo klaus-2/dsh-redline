@@ -305,7 +305,7 @@ test("css-engine: numeric units, safe paste expansion, shadow/transform, patches
 test("draw-engine: grouped shapes, 8-point rect handles, 3-point curved arrow handles, and undo/redo", () => {
   assert.deepEqual(
     SHAPE_DEFS.map((s) => s.id),
-    ["line", "arrow", "rect", "ellipse", "step"]
+    ["line", "arrow", "stepArrow", "rect", "ellipse", "step"]
   );
   assert.equal(DRAW_COLORS.length, 6);
   assert.equal(DRAW_WIDTHS.length, 3);

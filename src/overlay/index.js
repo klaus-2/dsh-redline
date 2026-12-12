@@ -167,6 +167,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         repro: p.repro ? serializeReproForTransport(p.repro) : null,
         reference: p.reference ? serializeReferenceForTransport(p.reference) : null,
         simState: p.simState ? serializeSimStateForTransport(p.simState) : null,
+        stepNotes: Array.isArray(p.stepNotes) && p.stepNotes.length ? p.stepNotes : undefined,
+        redactionCount: p.redactionCount > 0 ? p.redactionCount : undefined,
         createdAt: p.createdAt,
       })),
     };
@@ -253,6 +255,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       screenshot: draft.attachment || null,
       repro: draft.repro || null,
       reference: draft.reference || null,
+      stepNotes: Array.isArray(draft.stepNotes) ? draft.stepNotes : [],
+      redactionCount: Number.isFinite(draft.redactionCount) ? draft.redactionCount : 0,
       simState:
         draft.simState !== undefined
           ? draft.simState
@@ -973,9 +977,13 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     pageUrl: () => cfg.pageUrl || window.location.href,
   });
   async function submitSketchAsAnnotation(sketch) {
+    const redactions = Array.isArray(sketch.redactions) ? sketch.redactions : [];
+    const stepNotes = Array.isArray(sketch.stepNotes) ? sketch.stepNotes : [];
+    const redactionCount = Number.isFinite(sketch.redactionCount) ? sketch.redactionCount : redactions.length;
     const shot = await captureViewportWithSketch(sketch.dataUrl, {
       apiBase: cfg.apiBase || "",
       preset: store.getState().settings.capturePreset,
+      redactions,
     });
     await addPinFromDraft({
       kind: "draw",
@@ -983,10 +991,12 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       label: t("drawTool", "Draw"),
       selector: "canvas:drawing",
       component: "canvas",
-      comment: "",
+      comment: sketch.comment || "",
+      stepNotes,
+      redactionCount,
       changes: [],
       edits: {},
-      attachment: shot?.dataUrl || sketch.dataUrl || null,
+      attachment: shot?.dataUrl || sketch.fallbackDataUrl || sketch.dataUrl || null,
       thumb: shot?.thumbUrl || null,
       silentToast: true,
       relX: 0.92,
@@ -1007,7 +1017,9 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
           pageUrl: cfg.pageUrl || window.location.href,
           viewport: captureViewport(),
           items: sketch.items,
-          image: sketch.dataUrl,
+          stepNotes: sketch.stepNotes || [],
+          redactionCount: sketch.redactionCount || 0,
+          image: sketch.fallbackDataUrl || sketch.dataUrl,
         });
         drawStudio.getDocument().clear();
         toasts.show(t("sketchSent", "Sketch sent to agent"));

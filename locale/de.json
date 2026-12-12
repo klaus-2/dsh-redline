@@ -738,5 +738,20 @@
   "auditGroupDesktop": "Nur Desktop · 1440px",
   "auditGroupBoth": "Beide · 390px & 1440px",
   "auditPreviewMobile": "390px Vorschau",
-  "auditResetViewport": "Zurück zu 1440px"
+  "auditResetViewport": "Zurück zu 1440px",
+  "drawStepsPanelAria": "Verknüpfte Schrittnotizen",
+  "drawStepNotesTitle": "Schrittnotizen ({n})",
+  "drawRedactTitle": "Geschwärzte Bereiche",
+  "drawRedactCount": "{n} zensiert",
+  "drawStepNotePlaceholder": "Schritt #{n} für den Agenten beschreiben…",
+  "drawRedactHint": "Sensible Bereiche werden vor dem Senden des Screenshots unwiderruflich verpixelt.",
+  "drawStepArrowHint": "Nummerierter Pfeil mit verknüpften Agenten-Notizen (1, 2, 3)",
+  "drawStepArrow": "Nummerierter Pfeil",
+  "drawRedactToolHint": "Weichzeichnen / Schwärzen (Element anklicken oder Bereich ziehen)",
+  "drawRedactTool": "Weichzeichnen / Schwärzen",
+  "drawRedactMosaic": "Mosaik / Weichzeichnen",
+  "drawRedactSolid": "Vollständig schwärzen",
+  "drawSnapOnHint": "Intelligentes DOM-Einrasten EIN (Alt zum Überspringen)",
+  "drawSnapOffHint": "Intelligentes DOM-Einrasten AUS (klicken zum Aktivieren)",
+  "drawSnapLabel": "DOM-Einrasten"
 }

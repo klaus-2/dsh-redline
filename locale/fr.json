@@ -738,5 +738,20 @@
   "auditGroupDesktop": "Bureau uniquement · 1440px",
   "auditGroupBoth": "Les deux · 390px & 1440px",
   "auditPreviewMobile": "Aperçu 390px",
-  "auditResetViewport": "Réinitialiser 1440px"
+  "auditResetViewport": "Réinitialiser 1440px",
+  "drawStepsPanelAria": "Notes liées aux étapes",
+  "drawStepNotesTitle": "Notes d’étapes ({n})",
+  "drawRedactTitle": "Zones masquées",
+  "drawRedactCount": "{n} floutées",
+  "drawStepNotePlaceholder": "Décrivez l’étape #{n} pour l’agent…",
+  "drawRedactHint": "Les zones sensibles seront pixélisées de manière irréversible avant l’envoi de la capture.",
+  "drawStepArrowHint": "Flèche numérotée liée aux notes de l’agent (1, 2, 3)",
+  "drawStepArrow": "Flèche numérotée",
+  "drawRedactToolHint": "Flouter / Masquer les données sensibles (cliquer ou glisser)",
+  "drawRedactTool": "Flouter / Masquer",
+  "drawRedactMosaic": "Flou / Mosaïque",
+  "drawRedactSolid": "Masquage opaque",
+  "drawSnapOnHint": "Aimantation DOM ACTIVE (maintenir Alt pour ignorer)",
+  "drawSnapOffHint": "Aimantation DOM INACTIVE (cliquer pour activer)",
+  "drawSnapLabel": "Aimantation DOM"
 }

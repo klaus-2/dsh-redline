@@ -1,6 +1,7 @@
 import { el, clear, svgIcon } from "./dom-builder.js";
 import { createFrameScheduler } from "../core/raf.js";
 import { snapAngle } from "../core/geometry.js";
+import { isOverlayNode, quickLabel, cssPath } from "../core/dom.js";
 import { createMagneticDockController } from "./magnetic-dock.js";
 import {
   SHAPE_DEFS,
@@ -17,8 +18,17 @@ import {
   shouldShowDrawCanvas,
   clientToPagePoint,
 } from "../core/draw-engine.js";
+import {
+  collectDomSnapTargets,
+  findBestDomSnap,
+  findTargetContainingPoint,
+  renderSnapOverlay,
+  normalizeRedactionRegions,
+  buildSketchPayloadSummary,
+} from "../core/draw-snap.js";
 
 const SHAPE_IDS = new Set(SHAPE_DEFS.map((s) => s.id));
+const SNAP_TOOLS = new Set(["line", "arrow", "stepArrow", "rect", "ellipse", "redact", "step"]);
 
 export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
   const doc = createDrawDocument();
@@ -29,18 +39,27 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
   let barWrap = null;
   let barInner = null;
   let bar = null;
+  let stepsPanel = null;
   let magnetic = null;
   let menu = null;
-  let openMenuKind = null; // null | "shapes" | "color" | "width"
+  let openMenuKind = null; // null | "shapes" | "redact" | "color" | "width"
   let typing = null; // { x, y, color, width, text }
   let caretVisible = true;
   let caretTimer = null;
+  let editingStepInput = false;
   const redrawScheduler = createFrameScheduler(redraw, 60);
 
   let activeTool = "stroke";
   let lastShape = "arrow";
+  let redactMode = "mosaic"; // "mosaic" | "solid"
+  let snapEnabled = true;
   let activeColor = DRAW_COLORS[0].value;
   let activeWidth = DRAW_WIDTHS[1].value;
+
+  let snapTargets = [];
+  let snapCacheScrollX = -1;
+  let snapCacheScrollY = -1;
+  let activeSnap = null;
 
   let draftItem = null;
   let draftAngleDeg = null;
@@ -50,6 +69,26 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
   let dragOrigItem = null;
 
   let openMenuAnchor = null;
+
+  function refreshSnapTargets(force = false) {
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+    if (!force && snapTargets.length > 0 && sx === snapCacheScrollX && sy === snapCacheScrollY) {
+      return snapTargets;
+    }
+    snapCacheScrollX = sx;
+    snapCacheScrollY = sy;
+    snapTargets = collectDomSnapTargets(document, {
+      isOverlayNode,
+      quickLabel,
+      cssPath,
+      scrollX: sx,
+      scrollY: sy,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+    return snapTargets;
+  }
 
   function closeMenu() {
     if (menu) {
@@ -84,6 +123,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     canvas.style.height = `${h}px`;
     ctx = canvas.getContext("2d");
     if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (isEditing) refreshSnapTargets(true);
     redraw();
   }
 
@@ -96,7 +136,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     redrawScheduler.schedule();
   }
 
-  function redraw() {
+  function renderCanvasLayer(forComposite = false) {
     if (!ctx || !canvas) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -105,13 +145,16 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     ctx.clearRect(0, 0, w, h);
     ctx.save();
     ctx.translate(-sx, -sy);
-    const selId = isEditing ? doc.getSelectedId() : null;
+    const selId = isEditing && !forComposite ? doc.getSelectedId() : null;
     for (const item of doc.getItems()) {
-      renderDrawItem(ctx, item, { selected: isEditing && item.id === selId });
+      renderDrawItem(ctx, item, {
+        selected: isEditing && !forComposite && item.id === selId,
+        forComposite,
+      });
     }
-    if (isEditing && draftItem) {
-      renderDrawItem(ctx, draftItem, { selected: false });
-      if (typeof draftAngleDeg === "number" && (draftItem.type === "line" || draftItem.type === "arrow")) {
+    if (isEditing && !forComposite && draftItem) {
+      renderDrawItem(ctx, draftItem, { selected: false, forComposite: false });
+      if (typeof draftAngleDeg === "number" && (draftItem.type === "line" || draftItem.type === "arrow" || draftItem.type === "stepArrow")) {
         ctx.save();
         const label = `${draftAngleDeg}°`;
         ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
@@ -126,10 +169,17 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
         ctx.restore();
       }
     }
-    if (isEditing && typing) {
+    if (isEditing && !forComposite && activeSnap && activeSnap.snapped) {
+      renderSnapOverlay(ctx, activeSnap);
+    }
+    if (isEditing && !forComposite && typing) {
       renderTypingDraft(ctx, typing, caretVisible);
     }
     ctx.restore();
+  }
+
+  function redraw() {
+    renderCanvasLayer(false);
   }
 
   function stopCaretBlink() {
@@ -179,12 +229,168 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     redraw();
   }
 
+  function renderStepsPanel(focusStepId = null) {
+    if (!isEditing) {
+      if (stepsPanel) {
+        stepsPanel.remove();
+        stepsPanel = null;
+      }
+      editingStepInput = false;
+      return;
+    }
+    const items = doc.getItems();
+    const steps = items
+      .filter((it) => it.type === "step" || it.type === "stepArrow")
+      .sort((a, b) => (a.step || 0) - (b.step || 0));
+    const redactCount = items.filter((it) => it.type === "redact").length;
+
+    if (steps.length === 0 && redactCount === 0) {
+      if (stepsPanel) {
+        stepsPanel.remove();
+        stepsPanel = null;
+      }
+      editingStepInput = false;
+      return;
+    }
+
+    if (!stepsPanel) {
+      stepsPanel = el("aside", {
+        class: "rl-draw-steps",
+        role: "region",
+        "aria-label": t("drawStepsPanelAria", "Linked Step Notes"),
+      });
+      root.appendChild(stepsPanel);
+    }
+
+    const activeEl = root.activeElement;
+    const prevFocusedId = focusStepId || (activeEl && activeEl.dataset ? activeEl.dataset.stepId : null);
+    clear(stepsPanel);
+
+    const head = el("div", { class: "rl-draw-steps-head" }, [
+      el("span", {
+        class: "rl-draw-steps-title",
+        text: steps.length > 0
+          ? t("drawStepNotesTitle", "Step Notes ({n})", { n: steps.length })
+          : t("drawRedactTitle", "Redacted Regions"),
+      }),
+      redactCount > 0
+        ? el("span", {
+            class: "rl-draw-redact-pill",
+            text: t("drawRedactCount", "{n} blurred", { n: redactCount }),
+          })
+        : null,
+    ]);
+    stepsPanel.appendChild(head);
+
+    if (steps.length > 0) {
+      const list = el("div", { class: "rl-draw-steps-list" });
+      for (const st of steps) {
+        const isSel = doc.getSelectedId() === st.id;
+        const inputEl = el("input", {
+          class: "rl-draw-step-input",
+          type: "text",
+          "data-step-id": st.id,
+          value: st.note || "",
+          placeholder: t("drawStepNotePlaceholder", "Describe step #{n} for agent…", { n: st.step || 1 }),
+          onFocus: () => {
+            editingStepInput = true;
+            doc.select(st.id);
+            redraw();
+          },
+          onBlur: () => {
+            editingStepInput = false;
+          },
+          onInput: (ev) => {
+            const val = ev.target.value;
+            const current = doc.getItems().find((x) => x.id === st.id);
+            if (current) {
+              doc.update(st.id, { ...current, note: val }, false);
+              scheduleRedraw();
+            }
+          },
+          onKeydown: (ev) => {
+            ev.stopPropagation();
+            if (ev.key === "Enter" || ev.key === "Escape") {
+              ev.preventDefault();
+              inputEl.blur();
+            }
+          },
+        });
+
+        const row = el(
+          "div",
+          {
+            class: `rl-draw-step-row${isSel ? " is-selected" : ""}`,
+            onClick: (ev) => {
+              if (ev.target.tagName === "BUTTON") return;
+              doc.select(st.id);
+              redraw();
+            },
+          },
+          [
+            el("span", {
+              class: "rl-draw-step-num",
+              style: {
+                background: st.color || "#e11d2e",
+                color: st.color === "#f5f4f0" || st.color === "#f59e0b" ? "#111216" : "#ffffff",
+              },
+              text: String(st.step || 1),
+            }),
+            el("div", { class: "rl-draw-step-main" }, [
+              st.targetLabel || st.targetSelector
+                ? el("div", {
+                    class: "rl-draw-step-target",
+                    title: st.targetSelector || st.targetLabel,
+                    text: st.targetLabel || st.targetSelector,
+                  })
+                : null,
+              inputEl,
+            ]),
+            el(
+              "button",
+              {
+                class: "rl-icon-btn",
+                type: "button",
+                title: t("delete", "Delete"),
+                "aria-label": t("delete", "Delete"),
+                onClick: () => {
+                  doc.remove(st.id);
+                  redraw();
+                  renderBar();
+                  renderStepsPanel();
+                },
+              },
+              [svgIcon("close", 12)]
+            ),
+          ]
+        );
+        list.appendChild(row);
+      }
+      stepsPanel.appendChild(list);
+
+      if (prevFocusedId) {
+        const targetInput = stepsPanel.querySelector(`input[data-step-id="${prevFocusedId}"]`);
+        if (targetInput && typeof targetInput.focus === "function") {
+          targetInput.focus({ preventScroll: true });
+        }
+      }
+    } else {
+      stepsPanel.appendChild(
+        el("div", {
+          class: "rl-draw-steps-hint",
+          text: t("drawRedactHint", "Sensitive regions will be irreversibly pixelated before sending the screenshot."),
+        })
+      );
+    }
+  }
+
   function eraseAt(x, y) {
     const idx = hitTestDraw(doc.getItems(), x, y, 12);
     if (idx === -1) return false;
     doc.remove(doc.getItems()[idx].id);
     redraw();
     renderBar();
+    renderStepsPanel();
     return true;
   }
 
@@ -206,34 +412,53 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     canvas.style.cursor = hitTestDraw(items, x, y) !== -1 ? "move" : "default";
   }
 
+  function resolveSnapPoint(pt, ev) {
+    if (!snapEnabled || ev?.altKey) {
+      activeSnap = null;
+      return { x: pt.x, y: pt.y, snap: null };
+    }
+    const targets = refreshSnapTargets(false);
+    const snap = findBestDomSnap(pt, targets, { threshold: 14 });
+    activeSnap = snap.snapped ? snap : null;
+    return { x: snap.x, y: snap.y, snap: snap.snapped ? snap : null };
+  }
+
   function onPointerDown(ev) {
     if (!isEditing || ev.button !== 0 || (magnetic && magnetic.isDragging())) return;
     if (menu) {
       closeMenu();
       return;
     }
-    const { x, y } = toPagePoint(ev);
+    const rawPt = toPagePoint(ev);
     if (activeTool !== "text" && typing !== null) {
       commitTyping();
     }
 
     if (activeTool === "eraser") {
-      eraseAt(x, y);
+      eraseAt(rawPt.x, rawPt.y);
       return;
     }
 
     if (activeTool === "step") {
+      const { x, y, snap } = resolveSnapPoint(rawPt, ev);
+      const hitTarget = snap?.target || findTargetContainingPoint({ x, y }, refreshSnapTargets(false));
       const created = doc.add({
         type: "step",
         x,
         y,
         step: doc.nextStepNumber(),
+        note: "",
+        targetSelector: hitTarget?.selector || "",
+        targetLabel: hitTarget?.label || "",
+        targetAnchor: snap?.anchor || "",
         color: activeColor,
         width: activeWidth,
       });
       doc.select(created.id);
+      activeSnap = null;
       redraw();
       renderBar();
+      renderStepsPanel(created.id);
       return;
     }
 
@@ -241,7 +466,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
       ev.preventDefault();
       if (typing !== null) commitTyping();
       doc.select(null);
-      typing = { x, y, color: activeColor, width: activeWidth, text: "" };
+      typing = { x: rawPt.x, y: rawPt.y, color: activeColor, width: activeWidth, text: "" };
       if (canvas) canvas.focus({ preventScroll: true });
       startCaretBlink();
       redraw();
@@ -252,115 +477,203 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
       const items = doc.getItems();
       const selItem = items.find((it) => it.id === doc.getSelectedId());
       if (selItem) {
-        const handle = hitTestHandle(selItem, x, y, 12);
+        const handle = hitTestHandle(selItem, rawPt.x, rawPt.y, 12);
         if (handle) {
           dragMode = "resize";
           resizeHandle = handle;
-          dragStart = { x, y };
+          dragStart = { x: rawPt.x, y: rawPt.y };
           dragOrigItem = JSON.parse(JSON.stringify(selItem));
           return;
         }
       }
-      const hitIdx = hitTestDraw(items, x, y);
+      const hitIdx = hitTestDraw(items, rawPt.x, rawPt.y);
       if (hitIdx !== -1) {
         const hit = items[hitIdx];
         doc.select(hit.id);
         dragMode = "move";
-        dragStart = { x, y };
+        dragStart = { x: rawPt.x, y: rawPt.y };
         dragOrigItem = JSON.parse(JSON.stringify(hit));
         redraw();
+        renderStepsPanel();
         return;
       }
       doc.select(null);
       redraw();
+      renderStepsPanel();
       return;
     }
 
+    const useSnap = SNAP_TOOLS.has(activeTool);
+    const startRes = useSnap ? resolveSnapPoint(rawPt, ev) : { x: rawPt.x, y: rawPt.y, snap: null };
+    const sx = startRes.x;
+    const sy = startRes.y;
+
     dragMode = "draw";
-    dragStart = { x, y };
+    dragStart = { x: sx, y: sy, rawX: rawPt.x, rawY: rawPt.y };
     draftAngleDeg = null;
     if (activeTool === "stroke") {
-      draftItem = { type: "stroke", points: [{ x, y }], color: activeColor, width: activeWidth };
+      draftItem = { type: "stroke", points: [{ x: rawPt.x, y: rawPt.y }], color: activeColor, width: activeWidth };
     } else if (activeTool === "line" || activeTool === "arrow") {
-      draftItem = { type: activeTool, x1: x, y1: y, x2: x, y2: y, color: activeColor, width: activeWidth };
+      draftItem = { type: activeTool, x1: sx, y1: sy, x2: sx, y2: sy, color: activeColor, width: activeWidth };
+    } else if (activeTool === "stepArrow") {
+      draftItem = {
+        type: "stepArrow",
+        x1: sx,
+        y1: sy,
+        x2: sx,
+        y2: sy,
+        step: doc.nextStepNumber(),
+        note: "",
+        targetSelector: "",
+        targetLabel: "",
+        targetAnchor: "",
+        color: activeColor,
+        width: activeWidth,
+      };
+    } else if (activeTool === "redact") {
+      draftItem = { type: "redact", x: sx, y: sy, w: 0, h: 0, redactMode, color: activeColor, width: activeWidth };
     } else if (activeTool === "rect" || activeTool === "ellipse") {
-      draftItem = { type: activeTool, x, y, w: 0, h: 0, color: activeColor, width: activeWidth };
+      draftItem = { type: activeTool, x: sx, y: sy, w: 0, h: 0, color: activeColor, width: activeWidth };
     }
     redraw();
   }
 
   function onPointerMove(ev) {
     if (!isEditing || (magnetic && magnetic.isDragging())) return;
-    const { x, y } = toPagePoint(ev);
+    const rawPt = toPagePoint(ev);
 
     if (activeTool === "eraser" && ev.buttons === 1) {
-      eraseAt(x, y);
+      eraseAt(rawPt.x, rawPt.y);
       return;
     }
 
     if (!dragMode) {
-      updateCursorAt(x, y);
+      updateCursorAt(rawPt.x, rawPt.y);
+      if (activeTool && SNAP_TOOLS.has(activeTool) && snapEnabled && !ev.altKey) {
+        const prevSnapped = activeSnap;
+        const { snap } = resolveSnapPoint(rawPt, ev);
+        if (Boolean(prevSnapped) !== Boolean(snap) || (snap && prevSnapped && (snap.x !== prevSnapped.x || snap.y !== prevSnapped.y))) {
+          scheduleRedraw();
+        }
+      } else if (activeSnap) {
+        activeSnap = null;
+        scheduleRedraw();
+      }
       return;
     }
 
     if (dragMode === "draw" && draftItem) {
       if (draftItem.type === "stroke") {
-        draftItem.points.push({ x, y });
-      } else if (draftItem.type === "line" || draftItem.type === "arrow") {
+        draftItem.points.push({ x: rawPt.x, y: rawPt.y });
+      } else if (draftItem.type === "line" || draftItem.type === "arrow" || draftItem.type === "stepArrow") {
         if (ev.shiftKey) {
-          const snapped = snapAngle({ x: draftItem.x1, y: draftItem.y1 }, { x, y });
+          activeSnap = null;
+          const snapped = snapAngle({ x: draftItem.x1, y: draftItem.y1 }, { x: rawPt.x, y: rawPt.y });
           draftItem.x2 = snapped.x;
           draftItem.y2 = snapped.y;
           draftAngleDeg = Math.round(
             ((Math.atan2(snapped.y - draftItem.y1, snapped.x - draftItem.x1) * 180) / Math.PI + 360) % 360
           );
         } else {
+          const { x, y, snap } = resolveSnapPoint(rawPt, ev);
           draftItem.x2 = x;
           draftItem.y2 = y;
+          if (draftItem.type === "stepArrow") {
+            draftItem.targetSelector = snap?.target?.selector || "";
+            draftItem.targetLabel = snap?.target?.label || "";
+            draftItem.targetAnchor = snap?.anchor || "";
+          }
           draftAngleDeg = null;
         }
-      } else if (draftItem.type === "rect" || draftItem.type === "ellipse") {
+      } else if (draftItem.type === "rect" || draftItem.type === "ellipse" || draftItem.type === "redact") {
+        const { x, y } = resolveSnapPoint(rawPt, ev);
         draftItem.w = x - draftItem.x;
         draftItem.h = y - draftItem.y;
       }
       scheduleRedraw();
     } else if (dragMode === "move" && dragOrigItem && dragStart) {
-      const moved = moveDrawItem(dragOrigItem, x - dragStart.x, y - dragStart.y);
+      const moved = moveDrawItem(dragOrigItem, rawPt.x - dragStart.x, rawPt.y - dragStart.y);
       doc.update(dragOrigItem.id, moved, false);
       scheduleRedraw();
     } else if (dragMode === "resize" && dragOrigItem && resizeHandle) {
-      const resized = applyResize(dragOrigItem, resizeHandle, x, y, ev.shiftKey);
+      let targetX = rawPt.x;
+      let targetY = rawPt.y;
+      let snapRes = null;
+      if (!ev.shiftKey && resizeHandle !== "mid") {
+        const res = resolveSnapPoint(rawPt, ev);
+        targetX = res.x;
+        targetY = res.y;
+        snapRes = res.snap;
+      } else {
+        activeSnap = null;
+      }
+      const resized = applyResize(dragOrigItem, resizeHandle, targetX, targetY, ev.shiftKey);
+      if (resized.type === "stepArrow" && resizeHandle === "p2" && snapRes?.target) {
+        resized.targetSelector = snapRes.target.selector || "";
+        resized.targetLabel = snapRes.target.label || "";
+        resized.targetAnchor = snapRes.anchor || "";
+      }
       doc.update(dragOrigItem.id, resized, false);
       scheduleRedraw();
     }
   }
 
-  function onPointerUp() {
+  function onPointerUp(ev) {
     if (!dragMode) return;
+    let focusNewStepId = null;
+
     if (dragMode === "draw" && draftItem) {
-      const tooSmall =
+      let tooSmall =
         (draftItem.type === "stroke" && (draftItem.points || []).length < 2) ||
-        ((draftItem.type === "line" || draftItem.type === "arrow") &&
+        ((draftItem.type === "line" || draftItem.type === "arrow" || draftItem.type === "stepArrow") &&
           Math.hypot(draftItem.x2 - draftItem.x1, draftItem.y2 - draftItem.y1) < 5) ||
-        ((draftItem.type === "rect" || draftItem.type === "ellipse") &&
+        ((draftItem.type === "rect" || draftItem.type === "ellipse" || draftItem.type === "redact") &&
           Math.abs(draftItem.w) < 5 &&
           Math.abs(draftItem.h) < 5);
 
+      // 1-click Smart DOM Element Frame / Redact: clicking a DOM element with Redact or Rect wraps that element cleanly
+      if (tooSmall && (draftItem.type === "redact" || draftItem.type === "rect") && snapEnabled && !ev?.altKey && dragStart) {
+        const hitEl = findTargetContainingPoint({ x: dragStart.rawX, y: dragStart.rawY }, refreshSnapTargets(false));
+        if (hitEl && hitEl.w >= 14 && hitEl.h >= 14) {
+          draftItem.x = hitEl.x - 2;
+          draftItem.y = hitEl.y - 2;
+          draftItem.w = hitEl.w + 4;
+          draftItem.h = hitEl.h + 4;
+          tooSmall = false;
+        }
+      }
+
       if (!tooSmall) {
+        if (draftItem.type === "stepArrow" && !draftItem.targetSelector) {
+          const hitEl = findTargetContainingPoint({ x: draftItem.x2, y: draftItem.y2 }, refreshSnapTargets(false));
+          if (hitEl) {
+            draftItem.targetSelector = hitEl.selector || "";
+            draftItem.targetLabel = hitEl.label || "";
+          }
+        }
         const created = doc.add(draftItem);
         doc.select(created.id);
-        activeTool = null;
+        if (created.type === "stepArrow") {
+          focusNewStepId = created.id;
+          // Keep stepArrow active so user can draw step 1 → type note → immediately draw step 2!
+        } else if (created.type !== "redact") {
+          activeTool = null;
+        }
       }
       draftItem = null;
       draftAngleDeg = null;
+      activeSnap = null;
       renderBar();
+      renderStepsPanel(focusNewStepId);
     } else if ((dragMode === "move" || dragMode === "resize") && dragOrigItem) {
       const current = doc.getItems().find((it) => it.id === dragOrigItem.id);
       if (current) {
         doc.update(dragOrigItem.id, dragOrigItem, false);
         doc.update(dragOrigItem.id, current, true);
         renderBar();
+        renderStepsPanel();
       }
+      activeSnap = null;
     }
     dragMode = null;
     resizeHandle = null;
@@ -372,6 +685,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
 
   function onKeyDown(ev) {
     if (!isEditing || !canvas) return;
+    if (editingStepInput) return;
     if (typing !== null) {
       if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         ev.preventDefault();
@@ -397,12 +711,14 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
       doc.remove(doc.getSelectedId());
       redraw();
       renderBar();
+      renderStepsPanel();
     } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
       if (ev.shiftKey) doc.redo();
       else doc.undo();
       redraw();
       renderBar();
+      renderStepsPanel();
     }
   }
 
@@ -443,7 +759,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
 
     root.appendChild(menu);
     const ar = anchor.getBoundingClientRect();
-    const mw = menu.offsetWidth || 156;
+    const mw = menu.offsetWidth || 168;
     const mh = menu.offsetHeight || 190;
     const left = Math.max(10, Math.min(window.innerWidth - mw - 10, ar.left + ar.width / 2 - mw / 2));
     const drawDock = store.getState().settings.drawDock || "top-center";
@@ -465,14 +781,15 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     bar.setAttribute("aria-label", t("drawStudioAria", "Vector Drawing Studio"));
     clear(bar);
 
-    const activeShapeDef = SHAPE_DEFS.find((s) => s.id === activeTool);
-    const displayShapeDef = activeShapeDef || SHAPE_DEFS.find((s) => s.id === lastShape) || SHAPE_DEFS[1];
+    const activeShapeDef = SHAPE_DEFS.find((s) => s.id === activeTool && s.id !== "stepArrow");
+    const displayShapeDef = activeShapeDef || SHAPE_DEFS.find((s) => s.id === lastShape && s.id !== "stepArrow") || SHAPE_DEFS[1];
     const isShapeActive = Boolean(activeShapeDef);
 
     const toggleSimpleTool = (toolId) => {
       closeMenu();
       commitTyping();
       activeTool = activeTool === toolId ? null : toolId;
+      activeSnap = null;
       doc.select(null);
       redraw();
       renderBar();
@@ -533,13 +850,14 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
               label: t(def.labelKey, def.fallback),
             })),
             (picked) => {
-              lastShape = picked;
+              if (picked !== "stepArrow") lastShape = picked;
               activeTool = picked;
+              activeSnap = null;
               doc.select(null);
               redraw();
               renderBar();
             },
-            isShapeActive ? activeTool : null
+            isShapeActive ? activeTool : activeTool === "stepArrow" ? "stepArrow" : null
           );
         },
       },
@@ -547,19 +865,63 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     );
     toolGroup.appendChild(shapesBtn);
 
+    // 1-click Numbered Step Arrow (links 1, 2, 3 arrows directly to structured payload notes)
     toolGroup.appendChild(
       el(
         "button",
         {
-          class: `rl-tool-btn is-icon${activeTool === "eraser" ? " is-active" : ""}`,
+          class: `rl-tool-btn is-icon${activeTool === "stepArrow" ? " is-active" : ""}`,
           type: "button",
-          title: t("drawErase", "Erase"),
-          "aria-label": t("drawErase", "Erase"),
-          onClick: () => toggleSimpleTool("eraser"),
+          "data-draw-tool": "stepArrow",
+          title: t("drawStepArrowHint", "Numbered arrow linked to agent notes (1, 2, 3)"),
+          "aria-label": t("drawStepArrow", "Numbered arrow"),
+          onClick: () => toggleSimpleTool("stepArrow"),
         },
-        [svgIcon("eraser", 15)]
+        [svgIcon("stepArrow", 15)]
       )
     );
+
+    // Blur / Redact censorship tool (click to activate, chevron switches Mosaic vs Solid Blackout)
+    const redactBtn = el(
+      "button",
+      {
+        class: `rl-tool-btn rl-tool-grouped${activeTool === "redact" ? " is-active" : ""}`,
+        type: "button",
+        "data-draw-tool": "redact",
+        title: t("drawRedactToolHint", "Blur / Redact sensitive data (click element or drag box)"),
+        "aria-label": t("drawRedactTool", "Blur / Redact"),
+        "aria-haspopup": "menu",
+        "aria-expanded": String(openMenuKind === "redact"),
+        onClick: () => {
+          commitTyping();
+          if (activeTool !== "redact") {
+            closeMenu();
+            activeTool = "redact";
+            activeSnap = null;
+            doc.select(null);
+            redraw();
+            renderBar();
+          } else {
+            openFlyout(
+              "redact",
+              redactBtn,
+              [
+                { value: "mosaic", icon: "redact", label: t("drawRedactMosaic", "Blur / Mosaic") },
+                { value: "solid", icon: "rect", label: t("drawRedactSolid", "Solid Blackout") },
+              ],
+              (picked) => {
+                redactMode = picked;
+                activeTool = "redact";
+                renderBar();
+              },
+              redactMode
+            );
+          }
+        },
+      },
+      [svgIcon("redact", 15), el("span", { class: "rl-dchev" }, [svgIcon("chevronDown", 11)])]
+    );
+    toolGroup.appendChild(redactBtn);
 
     toolGroup.appendChild(
       el(
@@ -579,6 +941,20 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
       el(
         "button",
         {
+          class: `rl-tool-btn is-icon${activeTool === "eraser" ? " is-active" : ""}`,
+          type: "button",
+          title: t("drawErase", "Erase"),
+          "aria-label": t("drawErase", "Erase"),
+          onClick: () => toggleSimpleTool("eraser"),
+        },
+        [svgIcon("eraser", 15)]
+      )
+    );
+
+    toolGroup.appendChild(
+      el(
+        "button",
+        {
           class: `rl-tool-btn is-icon${activeTool === null ? " is-active" : ""}`,
           type: "button",
           title: t("drawSelect", "Select & adjust points"),
@@ -587,11 +963,36 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
             closeMenu();
             commitTyping();
             activeTool = null;
+            activeSnap = null;
+            redraw();
             renderBar();
           },
         },
         [svgIcon("pointer", 15)]
       )
+    );
+
+    // Smart DOM Snap Toggle
+    const snapBtn = el(
+      "button",
+      {
+        class: `rl-icon-btn${snapEnabled ? " is-snap-on" : ""}`,
+        type: "button",
+        "data-draw-snap": snapEnabled ? "on" : "off",
+        "aria-pressed": snapEnabled ? "true" : "false",
+        title: snapEnabled
+          ? t("drawSnapOnHint", "Smart DOM Snap ON (hold Alt to bypass)")
+          : t("drawSnapOffHint", "Smart DOM Snap OFF (click to enable)"),
+        "aria-label": t("drawSnapLabel", "Smart DOM Snap"),
+        onClick: () => {
+          snapEnabled = !snapEnabled;
+          if (!snapEnabled) activeSnap = null;
+          else refreshSnapTargets(true);
+          redraw();
+          renderBar();
+        },
+      },
+      [svgIcon("magnet", 15)]
     );
 
     const colorBtn = el(
@@ -666,6 +1067,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
           doc.undo();
           redraw();
           renderBar();
+          renderStepsPanel();
         },
       },
       [svgIcon("undo", 15)]
@@ -685,6 +1087,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
           doc.redo();
           redraw();
           renderBar();
+          renderStepsPanel();
         },
       },
       [svgIcon("redo", 15)]
@@ -704,6 +1107,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
           doc.clear();
           redraw();
           renderBar();
+          renderStepsPanel();
         },
       },
       [svgIcon("trash", 15)]
@@ -721,15 +1125,49 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
           commitTyping();
           const items = doc.serialize();
           doc.select(null);
-          redraw();
+          activeSnap = null;
+
+          const redactions = normalizeRedactionRegions(items, {
+            scrollX: window.scrollX || 0,
+            scrollY: window.scrollY || 0,
+            width: window.innerWidth,
+            height: window.innerHeight,
+          });
+          const summary = buildSketchPayloadSummary(items);
+
+          // Render fallback opaque sketch (masks redactions even if html2canvas fails)
+          renderCanvasLayer(false);
+          const fallbackDataUrl = canvas ? canvas.toDataURL("image/png") : "";
+
+          // Render composite overlay layer (lets truly pixelated page capture shine underneath redaction frames)
+          if (redactions.length > 0) {
+            renderCanvasLayer(true);
+          }
           const dataUrl = canvas ? canvas.toDataURL("image/png") : "";
+          renderCanvasLayer(false);
+
           sending = true;
           renderBar();
-          Promise.resolve(onSend ? onSend({ items, dataUrl, width: window.innerWidth, height: window.innerHeight }) : undefined)
+          Promise.resolve(
+            onSend
+              ? onSend({
+                  items,
+                  dataUrl,
+                  fallbackDataUrl,
+                  redactions,
+                  stepNotes: summary.stepNotes,
+                  redactionCount: summary.redactionCount,
+                  comment: summary.comment,
+                  width: window.innerWidth,
+                  height: window.innerHeight,
+                })
+              : undefined
+          )
             .catch(() => {})
             .finally(() => {
               sending = false;
               renderBar();
+              renderStepsPanel();
             });
         },
       },
@@ -755,6 +1193,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     bar.appendChild(grip);
     bar.appendChild(toolGroup);
     bar.appendChild(el("span", { class: "rl-divider" }));
+    bar.appendChild(snapBtn);
     bar.appendChild(colorBtn);
     bar.appendChild(widthBtn);
     bar.appendChild(el("span", { class: "rl-divider" }));
@@ -815,6 +1254,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     if (isEditing) return;
     isEditing = true;
     ensureCanvas();
+    refreshSnapTargets(true);
     canvas.classList.remove("is-passive");
     canvas.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
@@ -863,6 +1303,7 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
 
     root.appendChild(barWrap);
     renderBar();
+    renderStepsPanel();
     redraw();
   }
 
@@ -871,10 +1312,12 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     commitTyping();
     draftItem = null;
     draftAngleDeg = null;
+    activeSnap = null;
     dragMode = null;
     resizeHandle = null;
     dragStart = null;
     dragOrigItem = null;
+    editingStepInput = false;
     doc.select(null);
     isEditing = false;
 
@@ -890,6 +1333,10 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
       barWrap = null;
       barInner = null;
       bar = null;
+    }
+    if (stepsPanel) {
+      stepsPanel.remove();
+      stepsPanel = null;
     }
     window.removeEventListener("pointermove", onPointerMove, true);
     window.removeEventListener("pointerup", onPointerUp, true);
@@ -917,14 +1364,16 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
   return {
     open,
     close,
-    isTyping: () => typing !== null,
+    isTyping: () => typing !== null || editingStepInput,
     getDocument: () => doc,
     animateDrawDockTo: (target) => magnetic && magnetic.animateDockTo(target),
     setTool: (tool) => {
       commitTyping();
-      if (SHAPE_IDS.has(tool)) lastShape = tool;
+      if (SHAPE_IDS.has(tool) && tool !== "stepArrow") lastShape = tool;
       activeTool = tool;
+      activeSnap = null;
       renderBar();
+      redraw();
     },
     destroy() {
       unsub();

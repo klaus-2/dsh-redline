@@ -738,5 +738,20 @@
   "auditGroupDesktop": "デスクトップのみ · 1440px",
   "auditGroupBoth": "両方 · 390px & 1440px",
   "auditPreviewMobile": "390px表示",
-  "auditResetViewport": "1440pxに戻す"
+  "auditResetViewport": "1440pxに戻す",
+  "drawStepsPanelAria": "ステップ連動メモ",
+  "drawStepNotesTitle": "ステップメモ ({n})",
+  "drawRedactTitle": "モザイク・墨消し領域",
+  "drawRedactCount": "{n} 件マスク済",
+  "drawStepNotePlaceholder": "エージェント向けステップ #{n} を入力…",
+  "drawRedactHint": "機密領域はスクリーンショット送信前に復元不可なモザイク処理が適用されます。",
+  "drawStepArrowHint": "エージェントメモ連動の番号付き矢印 (1, 2, 3)",
+  "drawStepArrow": "番号付き矢印",
+  "drawRedactToolHint": "ぼかし / 墨消し (要素をクリックまたはドラッグ)",
+  "drawRedactTool": "ぼかし / 墨消し",
+  "drawRedactMosaic": "モザイク / ぼかし",
+  "drawRedactSolid": "黒塗りマスク",
+  "drawSnapOnHint": "スマートDOMスナップ ON (Altキーで一時解除)",
+  "drawSnapOffHint": "スマートDOMスナップ OFF (クリックで有効化)",
+  "drawSnapLabel": "スマートDOMスナップ"
 }

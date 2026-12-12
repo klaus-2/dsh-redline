@@ -2527,6 +2527,170 @@
   animation: rl-dock-land 300ms var(--rl-ease);
 }
 
+.rl-draw-bar .rl-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rl-icon-btn.is-snap-on {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.36);
+}
+
+#rl-root[data-theme="light"] .rl-icon-btn.is-snap-on {
+  color: #0284c7;
+  background: rgba(2, 132, 199, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(2, 132, 199, 0.34);
+}
+
+.rl-draw-steps {
+  position: fixed;
+  top: 76px;
+  right: 16px;
+  z-index: 74;
+  pointer-events: auto;
+  width: min(328px, calc(100vw - 32px));
+  max-height: min(380px, calc(100vh - 156px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--rl-bg);
+  backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--rl-border-strong);
+  box-shadow: var(--rl-shadow-card), var(--rl-specular);
+  animation: rl-enter-up 160ms var(--rl-ease);
+}
+
+.rl-draw-steps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rl-draw-steps-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rl-text-dim);
+}
+
+.rl-draw-redact-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: var(--rl-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+#rl-root[data-theme="light"] .rl-draw-redact-pill {
+  color: #b45309;
+  background: rgba(180, 83, 9, 0.1);
+  border-color: rgba(180, 83, 9, 0.28);
+}
+
+.rl-draw-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.rl-draw-step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: var(--rl-surface);
+  border: 1px solid var(--rl-border);
+  transition: border-color 140ms var(--rl-ease), background 140ms var(--rl-ease);
+}
+
+.rl-draw-step-row.is-selected {
+  border-color: color-mix(in srgb, var(--rl-ink) 60%, var(--rl-border-strong));
+  background: var(--rl-surface-hover);
+}
+
+.rl-draw-step-num {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 99px;
+  color: #ffffff;
+  font-family: var(--rl-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+  cursor: pointer;
+}
+
+.rl-draw-step-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rl-draw-step-target {
+  font-family: var(--rl-mono);
+  font-size: 10.5px;
+  color: #38bdf8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#rl-root[data-theme="light"] .rl-draw-step-target {
+  color: #0369a1;
+}
+
+.rl-draw-step-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--rl-border);
+  background: var(--rl-bg-solid);
+  color: var(--rl-text);
+  font-family: var(--rl-font);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 140ms var(--rl-ease);
+}
+
+.rl-draw-step-input:focus {
+  border-color: var(--rl-ink);
+}
+
+.rl-draw-step-input::placeholder {
+  color: var(--rl-text-muted);
+}
+
+.rl-draw-steps-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--rl-text-dim);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--rl-surface);
+  border: 1px dashed var(--rl-border-strong);
+}
+
 .rl-swatch-btn {
   width: 22px;
   height: 22px;

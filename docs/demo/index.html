@@ -530,6 +530,34 @@
     font-size: 12.5px;
     color: var(--ink-secondary);
   }
+  .sensitive-row {
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: 11px;
+    background: rgba(180, 83, 9, 0.06);
+    border: 1px dashed rgba(180, 83, 9, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .sensitive-row .s-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-secondary);
+  }
+  .sensitive-row code {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--surface-card);
+    border: 1px solid var(--line-hair);
+    color: var(--ink-primary);
+  }
   .plan-cta-row {
     margin-top: 20px;
     display: flex;
@@ -1102,8 +1130,14 @@
           </div>
           <div class="feature-row">
             <strong>HiDPI Vector Canvas Sketches</strong>
-            <span>arrows · steps · PNG</span>
+            <span>arrows · steps · redact · snap</span>
           </div>
+        </div>
+
+        <div class="sensitive-row" id="demo-sensitive-row" data-testid="billing-sensitive-data">
+          <span class="s-item">API Key <code id="demo-api-token" data-testid="api-secret-token">dsh_live_9f3a8c2e41b7</code></span>
+          <span class="s-item">Billing <code id="demo-billing-email">billing@atelier-demo.dev</code></span>
+          <span class="s-item">MRR <code id="demo-billing-total">$1,420.00</code></span>
         </div>
 
         <div class="plan-cta-row">
