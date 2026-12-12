@@ -2,7 +2,15 @@ import { OVERLAY_HOST_ID, isOverlayNode, locate, cssPath, quickLabel, captureVie
 import { inspectElementSource } from "./core/component-source.js";
 import { hotkeyMatches, isEditableEventTarget } from "./core/hotkeys.js";
 import { createTranslator, resolveUiLanguage } from "./core/i18n.js";
-import { captureElementCrop, captureViewportWithSketch, pickPointAt, releasePinShots } from "./core/capture.js";
+import {
+  captureElementAndViewport,
+  captureElementCrop,
+  captureViewportShot,
+  captureViewportWithSketch,
+  computeElementGroupRect,
+  pickPointAt,
+  releasePinShots,
+} from "./core/capture.js";
 import { createBaselineStore, pageKeyOf, findBaselineForPin } from "./core/baseline-diff.js";
 import { applyAuditFixLive } from "./core/color-a11y.js";
 import {
@@ -138,39 +146,88 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     });
   }
 
-  function persistAnnotations(pinsOverride, { cleared = false } = {}) {
+  let lastViewportShot = null;
+
+  function getCaptureOptions(overrides = {}) {
+    const st = store.getState().settings;
+    const timeoutSec = Number.isFinite(Number(st.captureTimeout)) ? Number(st.captureTimeout) : 12;
+    return {
+      apiBase: cfg.apiBase || "",
+      preset: st.capturePreset || "balanced",
+      padding: Number.isFinite(Number(st.cropPad)) ? Number(st.cropPad) : 72,
+      timeoutMs: timeoutSec > 0 ? timeoutSec * 1000 : 0,
+      ...overrides,
+    };
+  }
+
+  function extractTargetTag(target, fallbackLabel = "") {
+    if (target && typeof target.tagName === "string" && target.tagName.trim() !== "") {
+      return target.tagName.trim().toLowerCase();
+    }
+    const raw = typeof fallbackLabel === "string" ? fallbackLabel.trim() : "";
+    const match = /^<?([a-zA-Z][a-zA-Z0-9-]*)/.exec(raw);
+    return match ? match[1].toLowerCase() : "";
+  }
+
+  function buildPinViewportRect(targets, padding) {
+    const r = computeElementGroupRect(targets);
+    if (!r) return null;
+    return {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.max(1, Math.round(r.width)),
+      h: Math.max(1, Math.round(r.height)),
+      padding: Number.isFinite(Number(padding)) ? Math.round(Number(padding)) : 72,
+    };
+  }
+
+  function persistAnnotations(pinsOverride, { cleared = false, viewportShot } = {}) {
     const pins = pinsOverride || store.getState().pins;
+    const shotsEnabled = store.getState().settings.screenshot !== false;
+    const activeViewportShot = shotsEnabled ? (viewportShot ?? lastViewportShot ?? null) : null;
     const payload = {
       pageUrl: cfg.pageUrl || window.location.href,
+      pageTitle: typeof document.title === "string" ? document.title : "",
+      screenshot: activeViewportShot,
       viewport: captureViewport(),
       cleared: cleared && pins.length === 0,
-      annotations: pins.map((p) => ({
-        id: p.id,
-        index: p.index,
-        kind: p.kind,
-        selector: p.selector,
-        selectors: p.selectors,
-        label: p.label,
-        component: p.component,
-        source: p.source || null,
-        sources: Array.isArray(p.sources) ? p.sources : undefined,
-        pseudo: p.pseudo,
-        comment: p.comment,
-        changes: p.changes,
-        edits: p.edits,
-        resolved: Boolean(p.resolved),
-        relX: p.relX,
-        relY: p.relY,
-        pageX: p.pageX,
-        pageY: p.pageY,
-        screenshot: p.screenshot || p.attachment || null,
-        repro: p.repro ? serializeReproForTransport(p.repro) : null,
-        reference: p.reference ? serializeReferenceForTransport(p.reference) : null,
-        simState: p.simState ? serializeSimStateForTransport(p.simState) : null,
-        stepNotes: Array.isArray(p.stepNotes) && p.stepNotes.length ? p.stepNotes : undefined,
-        redactionCount: p.redactionCount > 0 ? p.redactionCount : undefined,
-        createdAt: p.createdAt,
-      })),
+      annotations: pins.map((p) => {
+        const shotData = p.screenshot || null;
+        const pastedData = p.pastedShot || (p.attachment && p.attachment !== shotData ? p.attachment : null);
+        return {
+          id: p.id,
+          index: p.index,
+          kind: p.kind,
+          tag: p.tag || "",
+          selector: p.selector,
+          selectors: p.selectors,
+          label: p.label,
+          component: p.component,
+          source: p.source || null,
+          sources: Array.isArray(p.sources) ? p.sources : undefined,
+          pseudo: p.pseudo,
+          comment: p.comment,
+          changes: p.changes,
+          fixes: Array.isArray(p.fixes) && p.fixes.length ? p.fixes : undefined,
+          edits: p.edits,
+          resolved: Boolean(p.resolved),
+          relX: p.relX,
+          relY: p.relY,
+          pageX: p.pageX,
+          pageY: p.pageY,
+          rect: p.rect || null,
+          shot: shotData,
+          screenshot: shotData,
+          afterShot: p.afterShot || null,
+          pastedShot: pastedData,
+          repro: p.repro ? serializeReproForTransport(p.repro) : null,
+          reference: p.reference ? serializeReferenceForTransport(p.reference) : null,
+          simState: p.simState ? serializeSimStateForTransport(p.simState) : null,
+          stepNotes: Array.isArray(p.stepNotes) && p.stepNotes.length ? p.stepNotes : undefined,
+          redactionCount: p.redactionCount > 0 ? p.redactionCount : undefined,
+          createdAt: p.createdAt,
+        };
+      }),
     };
     return bridge.send("annotations.submit", payload);
   }
@@ -216,30 +273,40 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
 
   function primePreEditBaseline(target) {
     pendingStyleBaselineTarget = target || null;
-    if (!target) {
+    if (!target || store.getState().settings.screenshot === false) {
       pendingStyleBaselinePromise = null;
       return;
     }
-    pendingStyleBaselinePromise = captureElementCrop(target, {
-      apiBase: cfg.apiBase || "",
-      preset: store.getState().settings.capturePreset,
-    }).catch(() => null);
+    pendingStyleBaselinePromise = captureElementCrop(target, getCaptureOptions()).catch(() => null);
   }
 
   async function addPinFromDraft(draft) {
     const id = `pin_${Date.now()}_${pinSeq++}`;
     const index = nextPinIndex();
+    const shotsEnabled = store.getState().settings.screenshot !== false;
+    const capOpts = getCaptureOptions();
+    const captureTargets =
+      Array.isArray(draft.groupElements) && draft.groupElements.length > 0
+        ? draft.groupElements
+        : draft.target
+          ? [draft.target]
+          : [];
+    const pinRect = captureTargets.length > 0 ? buildPinViewportRect(captureTargets, capOpts.padding) : null;
     const resolvedSource =
       draft.source !== undefined
         ? draft.source
         : draft.target
           ? inspectElementSource(draft.target, { fresh: true })
           : null;
+    const initialPastedShot =
+      draft.pastedShot || (draft.kind !== "draw" ? draft.attachment || null : null);
+    const initialDrawShot =
+      draft.kind === "draw" ? (draft.screenshot || draft.attachment || null) : (draft.screenshot || null);
     const pin = {
       id,
       index,
       kind: draft.kind || "comment",
-      tag: typeof draft.tag === "string" ? draft.tag : undefined,
+      tag: typeof draft.tag === "string" && draft.tag !== "" ? draft.tag : extractTargetTag(draft.target, draft.label),
       selector: draft.selector,
       selectors: draft.selectors || [draft.selector],
       label: draft.label,
@@ -249,10 +316,14 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       pseudo: draft.pseudo || "",
       comment: draft.comment || "",
       changes: draft.changes || [],
+      fixes: Array.isArray(draft.fixes) ? draft.fixes : [],
       edits: draft.edits || {},
-      attachment: draft.attachment || null,
-      thumb: draft.thumb || null,
-      screenshot: draft.attachment || null,
+      attachment: initialPastedShot || initialDrawShot || null,
+      pastedShot: initialPastedShot || null,
+      thumb: draft.thumb || draft.pastedThumb || null,
+      screenshot: initialDrawShot || null,
+      afterShot: draft.afterShot || null,
+      rect: pinRect,
       repro: draft.repro || null,
       reference: draft.reference || null,
       stepNotes: Array.isArray(draft.stepNotes) ? draft.stepNotes : [],
@@ -279,13 +350,48 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     }
 
     let capturedShot = null;
-    if (!pin.screenshot && draft.target) {
-      capturedShot = await captureElementCrop(draft.target, {
-        apiBase: cfg.apiBase || "",
-        preset: store.getState().settings.capturePreset,
-      });
-      if (capturedShot) {
-        store.upsertPin({ id, screenshot: capturedShot.dataUrl, thumb: capturedShot.thumbUrl });
+    if (shotsEnabled && pin.kind !== "draw" && captureTargets.length > 0) {
+      const bundle = await captureElementAndViewport(captureTargets, capOpts).catch(() => ({
+        pinShot: null,
+        viewportShot: null,
+      }));
+      capturedShot = bundle.pinShot;
+      if (bundle.viewportShot && bundle.viewportShot.dataUrl) {
+        lastViewportShot = bundle.viewportShot.dataUrl;
+      }
+      if (capturedShot && capturedShot.dataUrl) {
+        const hasBaselineBefore = Boolean(draft.baselineShot && draft.baselineShot.dataUrl);
+        const shotPatch = hasBaselineBefore
+          ? {
+              id,
+              screenshot: draft.baselineShot.dataUrl,
+              afterShot: capturedShot.dataUrl,
+              thumb: capturedShot.thumbUrl || draft.baselineShot.thumbUrl || pin.thumb,
+              rect: capturedShot.viewportRect || pinRect,
+            }
+          : {
+              id,
+              screenshot: capturedShot.dataUrl,
+              thumb: capturedShot.thumbUrl || pin.thumb,
+              rect: capturedShot.viewportRect || pinRect,
+            };
+        store.upsertPin(shotPatch);
+      } else if (draft.baselineShot && draft.baselineShot.dataUrl) {
+        store.upsertPin({
+          id,
+          screenshot: draft.baselineShot.dataUrl,
+          thumb: draft.baselineShot.thumbUrl || pin.thumb,
+          rect: draft.baselineShot.viewportRect || pinRect,
+        });
+      }
+    } else if (shotsEnabled) {
+      if (pin.kind === "draw" && initialDrawShot) {
+        lastViewportShot = initialDrawShot;
+      } else {
+        const vpShot = await captureViewportShot(capOpts).catch(() => null);
+        if (vpShot && vpShot.dataUrl) {
+          lastViewportShot = vpShot.dataUrl;
+        }
       }
     }
 
@@ -294,8 +400,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       void saveBaselineSnapshot(draft.target, pin, baselineShot);
     }
 
-    await persistAnnotations();
-    return pin;
+    await persistAnnotations(undefined, { viewportShot: lastViewportShot });
+    return store.getState().pins.find((p) => p.id === id) || pin;
   }
 
   function scheduleReflowScan() {
@@ -412,10 +518,10 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
 
   async function commitAuditFix(target, finding) {
     if (!target || !finding || !finding.fix) return null;
-    const preFixShot = await captureElementCrop(target, {
-      apiBase: cfg.apiBase || "",
-      preset: store.getState().settings.capturePreset,
-    }).catch(() => null);
+    const preFixShot =
+      store.getState().settings.screenshot !== false
+        ? await captureElementCrop(target, getCaptureOptions()).catch(() => null)
+        : null;
     const applied = applyAuditFixLive(target, finding.fix);
     const { prop, after, summary } = finding.fix;
 
@@ -430,6 +536,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     const fixSource = inspectElementSource(target, { fresh: true });
     const pin = await addPinFromDraft({
       kind: "style",
+      tag: extractTargetTag(target, quickLabel(target)),
       target,
       selector: cssPath(target),
       label: quickLabel(target),
@@ -440,6 +547,14 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
         detail: summary || `${prop} → ${after}`,
       }),
       changes: applied.changes,
+      fixes: [
+        {
+          check: String(finding.check || prop || "a11y"),
+          prop: typeof prop === "string" ? prop : "",
+          before: String(applied.changes?.[0]?.before ?? ""),
+          after: String(after ?? ""),
+        },
+      ],
       edits: applied.edits,
       baselineShot: preFixShot,
       silentToast: true,
@@ -899,10 +1014,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     },
     async captureBaseline(target, meta = {}) {
       if (!target) return null;
-      const shot = await captureElementCrop(target, {
-        apiBase: cfg.apiBase || "",
-        preset: store.getState().settings.capturePreset,
-      });
+      const shot = await captureElementCrop(target, getCaptureOptions());
       if (!shot) return null;
       const src = inspectElementSource(target, { fresh: true });
       const rec = await saveBaselineSnapshot(
@@ -980,11 +1092,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     const redactions = Array.isArray(sketch.redactions) ? sketch.redactions : [];
     const stepNotes = Array.isArray(sketch.stepNotes) ? sketch.stepNotes : [];
     const redactionCount = Number.isFinite(sketch.redactionCount) ? sketch.redactionCount : redactions.length;
-    const shot = await captureViewportWithSketch(sketch.dataUrl, {
-      apiBase: cfg.apiBase || "",
-      preset: store.getState().settings.capturePreset,
-      redactions,
-    });
+    const shot = await captureViewportWithSketch(sketch.dataUrl, getCaptureOptions({ redactions }));
+    const sketchShot = shot?.dataUrl || sketch.fallbackDataUrl || sketch.dataUrl || null;
     await addPinFromDraft({
       kind: "draw",
       tag: "canvas",
@@ -996,7 +1105,8 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
       redactionCount,
       changes: [],
       edits: {},
-      attachment: shot?.dataUrl || sketch.fallbackDataUrl || sketch.dataUrl || null,
+      screenshot: sketchShot,
+      attachment: sketchShot,
       thumb: shot?.thumbUrl || null,
       silentToast: true,
       relX: 0.92,

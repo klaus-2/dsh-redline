@@ -134,7 +134,7 @@ export async function decodePastedImage(fileOrBlob, maxEdge = 1280, quality = 0.
 export function releasePinShots(pins) {
   if (!Array.isArray(pins) || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
   for (const pin of pins) {
-    for (const key of ["screenshot", "thumb", "attachment"]) {
+    for (const key of ["screenshot", "afterShot", "pastedShot", "thumb", "attachment"]) {
       const val = pin?.[key];
       if (typeof val === "string" && val.startsWith("blob:")) {
         try {
@@ -170,22 +170,56 @@ export function loadHtml2Canvas(apiBase = "") {
   return h2cLoader;
 }
 
-export async function captureElementCrop(el, options = {}) {
-  if (!el || typeof globalThis.window === "undefined") return null;
-  const preset = capturePresetOf(options.preset || "balanced");
-  const apiBase = options.apiBase || "";
-  const padding = Number.isFinite(options.padding) ? options.padding : 28;
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4200;
+export function computeElementGroupRect(targets) {
+  const list = Array.isArray(targets) ? targets : targets ? [targets] : [];
+  let minLeft = Infinity;
+  let minTop = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+  let validCount = 0;
+
+  for (const node of list) {
+    if (!node || typeof node.getBoundingClientRect !== "function") continue;
+    const r = node.getBoundingClientRect();
+    if (!r || !Number.isFinite(r.left) || !Number.isFinite(r.top)) continue;
+    const w = Number.isFinite(r.width) ? r.width : 0;
+    const h = Number.isFinite(r.height) ? r.height : 0;
+    if (w <= 0 && h <= 0) continue;
+    minLeft = Math.min(minLeft, r.left);
+    minTop = Math.min(minTop, r.top);
+    maxRight = Math.max(maxRight, r.right ?? r.left + w);
+    maxBottom = Math.max(maxBottom, r.bottom ?? r.top + h);
+    validCount += 1;
+  }
+
+  if (validCount === 0 || !Number.isFinite(minLeft) || !Number.isFinite(minTop)) return null;
+  const width = Math.max(1, maxRight - minLeft);
+  const height = Math.max(1, maxBottom - minTop);
+  return {
+    left: minLeft,
+    top: minTop,
+    right: minLeft + width,
+    bottom: minTop + height,
+    width,
+    height,
+  };
+}
+
+export function computeCropBounds(rect, viewport = {}, options = {}) {
+  if (!rect || !Number.isFinite(rect.left) || !Number.isFinite(rect.top)) return null;
+  const vw = Math.max(1, Number(viewport.width) || 1280);
+  const vh = Math.max(1, Number(viewport.height) || 800);
+  const scrollX = Number.isFinite(Number(viewport.scrollX)) ? Number(viewport.scrollX) : 0;
+  const scrollY = Number.isFinite(Number(viewport.scrollY)) ? Number(viewport.scrollY) : 0;
+  const docW = Math.max(vw, Number(viewport.docWidth) || vw + scrollX);
+  const docH = Math.max(vh, Number(viewport.docHeight) || vh + scrollY);
+  const padding = Number.isFinite(Number(options.padding)) ? Math.max(0, Math.min(240, Math.round(Number(options.padding)))) : 72;
   const match = options.matchBaseline && typeof options.matchBaseline === "object" ? options.matchBaseline : null;
 
-  const h2c = await loadHtml2Canvas(apiBase);
-  if (!h2c) return null;
-
-  const rect = el.getBoundingClientRect();
-  const scrollX = window.scrollX || 0;
-  const scrollY = window.scrollY || 0;
   const elDocLeft = rect.left + scrollX;
   const elDocTop = rect.top + scrollY;
+  const elWidth = Math.max(1, Math.round(Number(rect.width) || 1));
+  const elHeight = Math.max(1, Math.round(Number(rect.height) || 1));
 
   let cropX;
   let cropY;
@@ -196,36 +230,251 @@ export async function captureElementCrop(el, options = {}) {
     const offY = Number.isFinite(match.offsetY) ? match.offsetY : padding;
     cropX = Math.max(0, Math.floor(elDocLeft - offX));
     cropY = Math.max(0, Math.floor(elDocTop - offY));
-    cropW = Math.max(24, Math.min(window.innerWidth, Math.ceil(match.width)));
-    cropH = Math.max(24, Math.min(window.innerHeight, Math.ceil(match.height)));
+    cropW = Math.max(24, Math.min(vw, Math.ceil(match.width)));
+    cropH = Math.max(24, Math.min(vh, Math.ceil(match.height)));
   } else {
     cropX = Math.max(0, Math.floor(elDocLeft - padding));
     cropY = Math.max(0, Math.floor(elDocTop - padding));
-    cropW = Math.max(24, Math.min(window.innerWidth, Math.ceil(rect.width + padding * 2)));
-    cropH = Math.max(24, Math.min(window.innerHeight, Math.ceil(rect.height + padding * 2)));
+    const desiredRight = Math.min(docW, Math.ceil(elDocLeft + elWidth + padding));
+    const desiredBottom = Math.min(docH, Math.ceil(elDocTop + elHeight + padding));
+    cropW = Math.max(24, Math.min(vw, Math.max(desiredRight - cropX, elWidth)));
+    cropH = Math.max(24, Math.min(vh, Math.max(desiredBottom - cropY, elHeight)));
   }
 
-  const offsetX = Math.round(elDocLeft - cropX);
-  const offsetY = Math.round(elDocTop - cropY);
-  const elWidth = Math.max(1, Math.round(rect.width));
-  const elHeight = Math.max(1, Math.round(rect.height));
+  if (cropX + cropW > docW) cropX = Math.max(0, docW - cropW);
+  if (cropY + cropH > docH) cropY = Math.max(0, docH - cropH);
 
-  const resolvedBg = (() => {
-    try {
-      const bodyBg = window.getComputedStyle(document.body)?.backgroundColor;
-      if (bodyBg && bodyBg !== "rgba(0, 0, 0, 0)" && bodyBg !== "transparent") return bodyBg;
-      const docBg = window.getComputedStyle(document.documentElement)?.backgroundColor;
-      if (docBg && docBg !== "rgba(0, 0, 0, 0)" && docBg !== "transparent") return docBg;
-    } catch {
+  return {
+    cropX,
+    cropY,
+    cropW,
+    cropH,
+    offsetX: Math.round(elDocLeft - cropX),
+    offsetY: Math.round(elDocTop - cropY),
+    elWidth,
+    elHeight,
+    padding,
+    viewportRect: {
+      x: Math.round(rect.left),
+      y: Math.round(rect.top),
+      w: elWidth,
+      h: elHeight,
+      padding,
+    },
+  };
+}
+
+const UNSUPPORTED_H2C_COLOR_RE = /\b(?:oklch|oklab|lch|lab|color-mix|light-dark|color)\s*\(/i;
+
+let colorNormCtx = null;
+
+export function normalizeCssColorToRgba(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  if (!UNSUPPORTED_H2C_COLOR_RE.test(value)) return value;
+  if (typeof globalThis.document === "undefined") return "rgb(128, 128, 128)";
+  try {
+    if (!colorNormCtx) {
+      const c = document.createElement("canvas");
+      c.width = 1;
+      c.height = 1;
+      colorNormCtx = c.getContext("2d", { willReadFrequently: true });
     }
-    return "#ffffff";
-  })();
+    if (!colorNormCtx) return "rgb(128, 128, 128)";
+    colorNormCtx.clearRect(0, 0, 1, 1);
+    colorNormCtx.fillStyle = "rgba(0, 0, 0, 0)";
+    colorNormCtx.fillStyle = value;
+    colorNormCtx.fillRect(0, 0, 1, 1);
+    const data = colorNormCtx.getImageData(0, 0, 1, 1).data;
+    const alpha = Math.round((data[3] / 255) * 1000) / 1000;
+    return alpha >= 1 ? `rgb(${data[0]}, ${data[1]}, ${data[2]})` : `rgba(${data[0]}, ${data[1]}, ${data[2]}, ${alpha})`;
+  } catch {
+    return "rgb(128, 128, 128)";
+  }
+}
 
-  const renderTask = h2c(document.body, {
-    x: cropX,
-    y: cropY,
-    width: cropW,
-    height: cropH,
+export function sanitizeCssTextForHtml2Canvas(cssText) {
+  if (typeof cssText !== "string" || !UNSUPPORTED_H2C_COLOR_RE.test(cssText)) return cssText;
+  let out = "";
+  let i = 0;
+  const len = cssText.length;
+  while (i < len) {
+    const slice = cssText.slice(i);
+    const match = /\b(?:oklch|oklab|lch|lab|color-mix|light-dark|color)\s*\(/i.exec(slice);
+    if (!match) {
+      out += slice;
+      break;
+    }
+    out += slice.slice(0, match.index);
+    const fnStart = i + match.index;
+    let cursor = fnStart + match[0].length;
+    let depth = 1;
+    while (cursor < len && depth > 0) {
+      const ch = cssText[cursor];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+      cursor += 1;
+    }
+    const rawFn = cssText.slice(fnStart, cursor);
+    out += normalizeCssColorToRgba(rawFn) || "rgba(0, 0, 0, 0)";
+    i = cursor;
+  }
+  return out;
+}
+
+function sanitizeClonedDocumentForHtml2Canvas(clonedDoc) {
+  if (!clonedDoc) return;
+  try {
+    const styles = clonedDoc.querySelectorAll("style");
+    for (const styleEl of styles) {
+      if (styleEl.textContent && UNSUPPORTED_H2C_COLOR_RE.test(styleEl.textContent)) {
+        styleEl.textContent = sanitizeCssTextForHtml2Canvas(styleEl.textContent);
+      }
+    }
+    const styledEls = clonedDoc.querySelectorAll("[style]");
+    for (const node of styledEls) {
+      const raw = node.getAttribute("style");
+      if (raw && UNSUPPORTED_H2C_COLOR_RE.test(raw)) {
+        node.setAttribute("style", sanitizeCssTextForHtml2Canvas(raw));
+      }
+    }
+  } catch {
+  }
+}
+
+function resolvePageBackgroundColor() {
+  try {
+    const bodyBg = window.getComputedStyle(document.body)?.backgroundColor;
+    if (bodyBg && bodyBg !== "rgba(0, 0, 0, 0)" && bodyBg !== "transparent") {
+      return UNSUPPORTED_H2C_COLOR_RE.test(bodyBg) ? normalizeCssColorToRgba(bodyBg) : bodyBg;
+    }
+    const docBg = window.getComputedStyle(document.documentElement)?.backgroundColor;
+    if (docBg && docBg !== "rgba(0, 0, 0, 0)" && docBg !== "transparent") {
+      return UNSUPPORTED_H2C_COLOR_RE.test(docBg) ? normalizeCssColorToRgba(docBg) : docBg;
+    }
+  } catch {
+  }
+  return "#ffffff";
+}
+
+function runRenderTask(renderTask, timeoutMs) {
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return raceWithTimeout(renderTask, timeoutMs);
+  }
+  return Promise.resolve(renderTask)
+    .then((value) => ({ status: "ok", value }))
+    .catch((error) => ({ status: "error", value: null, error }));
+}
+
+function resolveUnstuckLayoutPosition(el) {
+  let left = 0;
+  let top = 0;
+  let cur = el;
+  let guard = 0;
+  while (cur && guard < 40) {
+    left += Number(cur.offsetLeft) || 0;
+    top += Number(cur.offsetTop) || 0;
+    cur = cur.offsetParent;
+    guard += 1;
+  }
+  return { left, top };
+}
+
+export function resolveHtml2CanvasTargetRect(elOrElements, rawRect, scrollX = 0, scrollY = 0) {
+  if (!rawRect) return null;
+  const primary = Array.isArray(elOrElements) ? elOrElements[0] : elOrElements;
+  if (!primary || typeof globalThis.window === "undefined" || typeof window.getComputedStyle !== "function") {
+    return { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height, scrollX, scrollY };
+  }
+  let cur = primary;
+  let guard = 0;
+  while (cur && cur !== document.documentElement && guard < 25) {
+    let pos = "";
+    try {
+      pos = window.getComputedStyle(cur)?.position || "";
+    } catch {
+      pos = "";
+    }
+    if (pos === "fixed") {
+      return { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height, scrollX: 0, scrollY: 0 };
+    }
+    if (pos === "sticky") {
+      const unstuck = resolveUnstuckLayoutPosition(primary);
+      return {
+        left: unstuck.left,
+        top: unstuck.top,
+        width: rawRect.width,
+        height: rawRect.height,
+        scrollX: 0,
+        scrollY: 0,
+      };
+    }
+    cur = cur.parentElement;
+    guard += 1;
+  }
+  return { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height, scrollX, scrollY };
+}
+
+export async function captureElementCrop(elOrElements, options = {}) {
+  if (!elOrElements || typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") return null;
+  const preset = capturePresetOf(options.preset || "balanced");
+  const apiBase = options.apiBase || "";
+  const padding = Number.isFinite(options.padding) ? options.padding : 72;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
+
+  const rawRect = computeElementGroupRect(elOrElements);
+  if (!rawRect) return null;
+
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
+
+  const docEl = document.documentElement;
+  const body = document.body;
+  const rawScrollX = window.scrollX || 0;
+  const rawScrollY = window.scrollY || 0;
+  const adjusted = resolveHtml2CanvasTargetRect(elOrElements, rawRect, rawScrollX, rawScrollY);
+  const viewport = {
+    width: window.innerWidth || 1280,
+    height: window.innerHeight || 800,
+    scrollX: adjusted.scrollX,
+    scrollY: adjusted.scrollY,
+    docWidth: Math.max(window.innerWidth || 0, docEl?.scrollWidth || 0, body?.scrollWidth || 0),
+    docHeight: Math.max(window.innerHeight || 0, docEl?.scrollHeight || 0, body?.scrollHeight || 0),
+  };
+
+  const bounds = computeCropBounds(
+    {
+      left: adjusted.left,
+      top: adjusted.top,
+      width: adjusted.width,
+      height: adjusted.height,
+    },
+    viewport,
+    {
+      padding,
+      matchBaseline: options.matchBaseline,
+    }
+  );
+  if (!bounds) return null;
+
+  // Always preserve real viewport-relative rect for native webview.capturePage() cropping
+  bounds.viewportRect = {
+    x: Math.round(rawRect.left),
+    y: Math.round(rawRect.top),
+    w: Math.max(1, Math.round(rawRect.width)),
+    h: Math.max(1, Math.round(rawRect.height)),
+    padding: bounds.padding,
+  };
+
+  const resolvedBg = resolvePageBackgroundColor();
+  const rootTarget = docEl || body;
+
+  const renderTask = h2c(rootTarget, {
+    x: bounds.cropX,
+    y: bounds.cropY,
+    width: bounds.cropW,
+    height: bounds.cropH,
+    windowWidth: viewport.width,
+    windowHeight: viewport.height,
     scrollX: 0,
     scrollY: 0,
     scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
@@ -233,10 +482,11 @@ export async function captureElementCrop(el, options = {}) {
     allowTaint: false,
     logging: false,
     backgroundColor: resolvedBg,
+    onclone: sanitizeClonedDocumentForHtml2Canvas,
     ignoreElements: (node) => isOverlayNode(node),
   });
 
-  const outcome = await raceWithTimeout(renderTask, timeoutMs);
+  const outcome = await runRenderTask(renderTask, timeoutMs);
   if (outcome.status !== "ok" || !outcome.value) return null;
 
   try {
@@ -247,14 +497,197 @@ export async function captureElementCrop(el, options = {}) {
     return {
       dataUrl,
       thumbUrl,
-      width: cropW,
-      height: cropH,
-      offsetX,
-      offsetY,
-      elWidth,
-      elHeight,
-      padding,
+      width: bounds.cropW,
+      height: bounds.cropH,
+      offsetX: bounds.offsetX,
+      offsetY: bounds.offsetY,
+      elWidth: bounds.elWidth,
+      elHeight: bounds.elHeight,
+      padding: bounds.padding,
+      viewportRect: bounds.viewportRect,
     };
+  } catch {
+    return null;
+  }
+}
+
+function isStickyOrFixedElement(el) {
+  if (!el || typeof globalThis.window === "undefined" || typeof window.getComputedStyle !== "function") return false;
+  let cur = el;
+  let guard = 0;
+  while (cur && cur !== document.documentElement && guard < 25) {
+    let pos = "";
+    try {
+      pos = window.getComputedStyle(cur)?.position || "";
+    } catch {
+      pos = "";
+    }
+    if (pos === "fixed" || pos === "sticky") return true;
+    cur = cur.parentElement;
+    guard += 1;
+  }
+  return false;
+}
+
+export async function captureElementAndViewport(elOrElements, options = {}) {
+  if (!elOrElements || typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") {
+    return { pinShot: null, viewportShot: null };
+  }
+  const preset = capturePresetOf(options.preset || "balanced");
+  const apiBase = options.apiBase || "";
+  const padding = Number.isFinite(options.padding) ? Math.max(0, Math.min(240, Math.round(options.padding))) : 72;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
+
+  const rawRect = computeElementGroupRect(elOrElements);
+  if (!rawRect) {
+    const vp = await captureViewportShot(options);
+    return { pinShot: null, viewportShot: vp };
+  }
+
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const scrollX = window.scrollX || 0;
+  const scrollY = window.scrollY || 0;
+  const primary = Array.isArray(elOrElements) ? elOrElements[0] : elOrElements;
+  const pinnedWhileScrolled = (scrollX > 0 || scrollY > 0) && isStickyOrFixedElement(primary);
+  const visibleInViewport =
+    rawRect.right > 0 && rawRect.left < vw && rawRect.bottom > 0 && rawRect.top < vh;
+
+  if (!pinnedWhileScrolled && visibleInViewport && !options.matchBaseline) {
+    const h2c = await loadHtml2Canvas(apiBase);
+    if (!h2c) return { pinShot: null, viewportShot: null };
+    const rootTarget = document.documentElement || document.body;
+    const renderTask = h2c(rootTarget, {
+      x: scrollX,
+      y: scrollY,
+      width: vw,
+      height: vh,
+      windowWidth: vw,
+      windowHeight: vh,
+      scrollX: 0,
+      scrollY: 0,
+      scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
+      useCORS: true,
+      allowTaint: false,
+      logging: false,
+      backgroundColor: resolvePageBackgroundColor(),
+      onclone: sanitizeClonedDocumentForHtml2Canvas,
+      ignoreElements: (node) => isOverlayNode(node),
+    });
+
+    const outcome = await runRenderTask(renderTask, timeoutMs);
+    if (outcome.status === "ok" && outcome.value) {
+      try {
+        const vpCanvas = outcome.value;
+        const scaleX = vpCanvas.width / Math.max(1, vw);
+        const scaleY = vpCanvas.height / Math.max(1, vh);
+
+        const cropLeft = Math.max(0, Math.floor(rawRect.left - padding));
+        const cropTop = Math.max(0, Math.floor(rawRect.top - padding));
+        const cropRight = Math.min(vw, Math.ceil(rawRect.right + padding));
+        const cropBottom = Math.min(vh, Math.ceil(rawRect.bottom + padding));
+        const cropW = Math.max(24, cropRight - cropLeft);
+        const cropH = Math.max(24, cropBottom - cropTop);
+
+        const sx = Math.max(0, Math.floor(cropLeft * scaleX));
+        const sy = Math.max(0, Math.floor(cropTop * scaleY));
+        const sw = Math.max(1, Math.min(vpCanvas.width - sx, Math.ceil(cropW * scaleX)));
+        const sh = Math.max(1, Math.min(vpCanvas.height - sy, Math.ceil(cropH * scaleY)));
+
+        const cropCanvas = document.createElement("canvas");
+        cropCanvas.width = sw;
+        cropCanvas.height = sh;
+        const cctx = cropCanvas.getContext("2d");
+        let pinShot = null;
+        if (cctx) {
+          cctx.drawImage(vpCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+          const rawCrop = cropCanvas.toDataURL("image/jpeg", preset.quality);
+          const dataUrl = await shrinkShot(rawCrop, preset.maxEdge, preset.quality);
+          const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
+          pinShot = {
+            dataUrl,
+            thumbUrl,
+            width: cropW,
+            height: cropH,
+            offsetX: Math.round(rawRect.left - cropLeft),
+            offsetY: Math.round(rawRect.top - cropTop),
+            elWidth: Math.max(1, Math.round(rawRect.width)),
+            elHeight: Math.max(1, Math.round(rawRect.height)),
+            padding,
+            viewportRect: {
+              x: Math.round(rawRect.left),
+              y: Math.round(rawRect.top),
+              w: Math.max(1, Math.round(rawRect.width)),
+              h: Math.max(1, Math.round(rawRect.height)),
+              padding,
+            },
+          };
+        }
+
+        const rawVp = vpCanvas.toDataURL("image/jpeg", preset.quality);
+        const vpDataUrl = await shrinkShot(rawVp, preset.maxEdge, preset.quality);
+        const vpThumbUrl = await shrinkShot(vpDataUrl, SHOT_THUMB_EDGE, 0.78);
+        return {
+          pinShot,
+          viewportShot: { dataUrl: vpDataUrl, thumbUrl: vpThumbUrl, width: vw, height: vh },
+        };
+      } catch {
+        // Fall through to dedicated element crop
+      }
+    }
+  }
+
+  const pinShot = await captureElementCrop(elOrElements, options);
+  const viewportShot = await captureViewportShot(options);
+  return { pinShot, viewportShot };
+}
+
+export async function captureViewportShot(options = {}) {
+  if (typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") return null;
+  const preset = capturePresetOf(options.preset || "balanced");
+  const apiBase = options.apiBase || "";
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
+
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
+
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const scrollX = window.scrollX || 0;
+  const scrollY = window.scrollY || 0;
+  if (width <= 0 || height <= 0) return null;
+
+  const rootTarget = document.documentElement || document.body;
+  const renderTask = h2c(rootTarget, {
+    x: scrollX,
+    y: scrollY,
+    width,
+    height,
+    windowWidth: width,
+    windowHeight: height,
+    scrollX: 0,
+    scrollY: 0,
+    scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
+    useCORS: true,
+    allowTaint: false,
+    logging: false,
+    backgroundColor: resolvePageBackgroundColor(),
+    onclone: sanitizeClonedDocumentForHtml2Canvas,
+    ignoreElements: (node) => isOverlayNode(node),
+  });
+
+  const outcome = await runRenderTask(renderTask, timeoutMs);
+  if (outcome.status !== "ok" || !outcome.value) return null;
+
+  try {
+    const canvas = outcome.value;
+    if (Array.isArray(options.redactions) && options.redactions.length > 0 && width > 0) {
+      applyRedactionsToCanvas(canvas, options.redactions, canvas.width / width);
+    }
+    const raw = canvas.toDataURL("image/jpeg", preset.quality);
+    const dataUrl = await shrinkShot(raw, preset.maxEdge, preset.quality);
+    const thumbUrl = await shrinkShot(dataUrl, SHOT_THUMB_EDGE, 0.78);
+    return { dataUrl, thumbUrl, width, height };
   } catch {
     return null;
   }
@@ -271,22 +704,30 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
 
   const width = window.innerWidth;
   const height = window.innerHeight;
-  const renderTask = h2c(document.body, {
+  const scrollX = window.scrollX || 0;
+  const scrollY = window.scrollY || 0;
+  if (width <= 0 || height <= 0) return null;
+
+  const rootTarget = document.documentElement || document.body;
+  const renderTask = h2c(rootTarget, {
+    x: scrollX,
+    y: scrollY,
     width,
     height,
     windowWidth: width,
     windowHeight: height,
-    scrollX: window.scrollX || 0,
-    scrollY: window.scrollY || 0,
+    scrollX: 0,
+    scrollY: 0,
     scale: Math.min(preset.scale, window.devicePixelRatio || 1.5),
     useCORS: true,
     allowTaint: false,
     logging: false,
-    backgroundColor: "#ffffff",
+    backgroundColor: resolvePageBackgroundColor(),
+    onclone: sanitizeClonedDocumentForHtml2Canvas,
     ignoreElements: (node) => isOverlayNode(node),
   });
 
-  const outcome = await raceWithTimeout(renderTask, timeoutMs);
+  const outcome = await runRenderTask(renderTask, timeoutMs);
   if (outcome.status !== "ok" || !outcome.value) return null;
 
   try {

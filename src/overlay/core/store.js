@@ -13,6 +13,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dock: "bottom-center",
   drawDock: "top-center",
   hideToolbar: false,
+  screenshot: true,
+  cropPad: 72,
+  captureQuality: "padrao",
+  captureTimeout: 12,
   capturePreset: "balanced",
   viewportPresets: [390, 768, 1280, 1440],
   hotkeys: {
@@ -96,6 +100,29 @@ function mergeNormalizedSettings(base, patch = {}) {
   const rawDrawDock = src.drawDock !== undefined ? src.drawDock : merged.drawDock;
   merged.drawDock = normalizeDrawDock(rawDrawDock);
   merged.hideToolbar = typeof merged.hideToolbar === "boolean" ? merged.hideToolbar : false;
+  merged.screenshot = typeof merged.screenshot === "boolean" ? merged.screenshot : true;
+  const rawPad = Number(merged.cropPad);
+  merged.cropPad = Number.isFinite(rawPad) ? Math.max(16, Math.min(200, Math.round(rawPad))) : DEFAULT_SETTINGS.cropPad;
+  const rawTimeout = Number(merged.captureTimeout);
+  merged.captureTimeout = Number.isFinite(rawTimeout) ? Math.max(0, Math.min(60, Math.round(rawTimeout))) : DEFAULT_SETTINGS.captureTimeout;
+  const qualityMap = { leve: "fast", padrao: "balanced", alta: "crisp" };
+  const presetToQuality = { fast: "leve", balanced: "padrao", crisp: "alta" };
+  if (typeof src.captureQuality === "string" && Object.prototype.hasOwnProperty.call(qualityMap, src.captureQuality)) {
+    merged.captureQuality = src.captureQuality;
+    if (src.capturePreset === undefined) {
+      merged.capturePreset = qualityMap[src.captureQuality];
+    }
+  } else if (typeof src.capturePreset === "string" && Object.prototype.hasOwnProperty.call(presetToQuality, src.capturePreset)) {
+    merged.capturePreset = src.capturePreset;
+    merged.captureQuality = presetToQuality[src.capturePreset];
+  } else {
+    merged.captureQuality = Object.prototype.hasOwnProperty.call(qualityMap, merged.captureQuality)
+      ? merged.captureQuality
+      : DEFAULT_SETTINGS.captureQuality;
+    merged.capturePreset = Object.prototype.hasOwnProperty.call(presetToQuality, merged.capturePreset)
+      ? merged.capturePreset
+      : qualityMap[merged.captureQuality];
+  }
   if (src.tourDone !== undefined && src.tourSeen === undefined) {
     merged.tourSeen = Boolean(src.tourDone);
   }
@@ -122,6 +149,10 @@ export function settingsEqual(a, b) {
     a.dock !== b.dock ||
     a.drawDock !== b.drawDock ||
     Boolean(a.hideToolbar) !== Boolean(b.hideToolbar) ||
+    Boolean(a.screenshot) !== Boolean(b.screenshot) ||
+    Number(a.cropPad) !== Number(b.cropPad) ||
+    Number(a.captureTimeout) !== Number(b.captureTimeout) ||
+    a.captureQuality !== b.captureQuality ||
     a.capturePreset !== b.capturePreset ||
     Boolean(a.tourSeen) !== Boolean(b.tourSeen)
   ) {
