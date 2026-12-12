@@ -700,5 +700,22 @@
   "simResetToast": "Simulações de estado da página redefinidas",
   "simPinContextLabel": "Estado Simulado",
   "auditCheckClipping": "Texto cortado (WCAG 1.4.4 / 1.4.12)",
-  "dockMoreToolsTitle": "Mais Ferramentas"
+  "dockMoreToolsTitle": "Mais Ferramentas",
+  "wbUseTokenHint": "Substituir valor fixo por {token} ({val})",
+  "wbContrastFixedToast": "Contraste corrigido → {val}",
+  "wbContrastLargeMeta": "Texto grande ({px}px) · AA ≥ 3.0",
+  "wbContrastNormalMeta": "Normal ({px}px) · AA ≥ 4.5",
+  "wbFixWithToken": "Corrigir AA ({tok})",
+  "wbFixContrastAA": "Corrigir AA",
+  "wbContrastLiveTitle": "Contraste WCAG ao vivo ({fg} sobre {bg})",
+  "wbTokensDetected": "{n} tokens :root",
+  "wbToggleTracksTitle": "Alternar trilhas Flex / Grid ao vivo na página",
+  "wbTracksOn": "Trilhas ON",
+  "wbTracksOff": "Trilhas OFF",
+  "wbWrap": "Quebrar",
+  "wbFlexDirWrap": "Direção e Quebra",
+  "wbGridColumns": "Colunas do Grid",
+  "wbColGap": "Gap colunas",
+  "wbRowGap": "Gap linhas",
+  "wbJustifyItems": "Justificar itens"
 }

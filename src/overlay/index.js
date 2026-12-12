@@ -372,8 +372,16 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     onToast: (msg) => toasts.show(msg),
     getEnvSim: () => store.getState().envSim,
     onUpdateEnvSim: (patch) => applyEnvSim(patch),
+    onLayoutOverlay: (target, enabled) => {
+      if (enabled && target) {
+        return reticle.showLayoutOverlay(target);
+      }
+      reticle.clearLayoutOverlay();
+      return false;
+    },
     onConfirm: async (payload) => {
       store.setState({ mode: "idle" });
+      reticle.clearLayoutOverlay();
       reticle.hide();
       const baselineShot =
         pendingStyleBaselineTarget === payload.target && pendingStyleBaselinePromise
@@ -386,6 +394,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     onCancel: () => {
       pendingStyleBaselinePromise = null;
       pendingStyleBaselineTarget = null;
+      reticle.clearLayoutOverlay();
       reticle.hide();
     },
   });

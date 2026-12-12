@@ -700,5 +700,22 @@
   "simResetToast": "已重置页面状态模拟",
   "simPinContextLabel": "模拟状态",
   "auditCheckClipping": "文本被截断 (WCAG 1.4.4 / 1.4.12)",
-  "dockMoreToolsTitle": "更多工具"
+  "dockMoreToolsTitle": "更多工具",
+  "wbUseTokenHint": "用 {token} ({val}) 替换硬编码值",
+  "wbContrastFixedToast": "已修复对比度 → {val}",
+  "wbContrastLargeMeta": "大号文本 ({px}px) · AA ≥ 3.0",
+  "wbContrastNormalMeta": "常规 ({px}px) · AA ≥ 4.5",
+  "wbFixWithToken": "修复 AA ({tok})",
+  "wbFixContrastAA": "修复 AA",
+  "wbContrastLiveTitle": "实时 WCAG 对比度 ({fg} / {bg})",
+  "wbTokensDetected": "{n} 个 :root 令牌",
+  "wbToggleTracksTitle": "切换页面实时 Flex / Grid 轨道叠加层",
+  "wbTracksOn": "轨道 开",
+  "wbTracksOff": "轨道 关",
+  "wbWrap": "换行",
+  "wbFlexDirWrap": "方向与换行",
+  "wbGridColumns": "网格列",
+  "wbColGap": "列间距",
+  "wbRowGap": "行间距",
+  "wbJustifyItems": "水平对齐项"
 }

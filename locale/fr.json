@@ -700,5 +700,22 @@
   "simResetToast": "Simulations d’état réinitialisées",
   "simPinContextLabel": "État Simulé",
   "auditCheckClipping": "Texte tronqué (WCAG 1.4.4 / 1.4.12)",
-  "dockMoreToolsTitle": "Plus d’outils"
+  "dockMoreToolsTitle": "Plus d’outils",
+  "wbUseTokenHint": "Remplacer la valeur fixe par {token} ({val})",
+  "wbContrastFixedToast": "Contraste corrigé → {val}",
+  "wbContrastLargeMeta": "Grand texte ({px}px) · AA ≥ 3.0",
+  "wbContrastNormalMeta": "Normal ({px}px) · AA ≥ 4.5",
+  "wbFixWithToken": "Corriger AA ({tok})",
+  "wbFixContrastAA": "Corriger AA",
+  "wbContrastLiveTitle": "Contraste WCAG en direct ({fg} sur {bg})",
+  "wbTokensDetected": "{n} jetons :root",
+  "wbToggleTracksTitle": "Afficher/masquer les pistes Flex / Grid sur la page",
+  "wbTracksOn": "Pistes ON",
+  "wbTracksOff": "Pistes OFF",
+  "wbWrap": "Retour",
+  "wbFlexDirWrap": "Direction et Retour",
+  "wbGridColumns": "Colonnes Grid",
+  "wbColGap": "Écart col.",
+  "wbRowGap": "Écart lig.",
+  "wbJustifyItems": "Justifier éléments"
 }

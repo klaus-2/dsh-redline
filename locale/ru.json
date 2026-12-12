@@ -700,5 +700,22 @@
   "simResetToast": "Симуляции состояний сброшены",
   "simPinContextLabel": "Симуляция",
   "auditCheckClipping": "Обрезка текста (WCAG 1.4.4 / 1.4.12)",
-  "dockMoreToolsTitle": "Ещё инструменты"
+  "dockMoreToolsTitle": "Ещё инструменты",
+  "wbUseTokenHint": "Заменить фиксированное значение на {token} ({val})",
+  "wbContrastFixedToast": "Контраст исправлен → {val}",
+  "wbContrastLargeMeta": "Крупный текст ({px}px) · AA ≥ 3.0",
+  "wbContrastNormalMeta": "Обычный ({px}px) · AA ≥ 4.5",
+  "wbFixWithToken": "Исправить AA ({tok})",
+  "wbFixContrastAA": "Исправить AA",
+  "wbContrastLiveTitle": "WCAG-контраст в реальном времени ({fg} на {bg})",
+  "wbTokensDetected": "{n} :root токенов",
+  "wbToggleTracksTitle": "Показать/скрыть направляющие Flex / Grid на странице",
+  "wbTracksOn": "Сетка ВКЛ",
+  "wbTracksOff": "Сетка ВЫКЛ",
+  "wbWrap": "Перенос",
+  "wbFlexDirWrap": "Направление и перенос",
+  "wbGridColumns": "Колонки Grid",
+  "wbColGap": "Отступ колонок",
+  "wbRowGap": "Отступ строк",
+  "wbJustifyItems": "Выравнивание"
 }

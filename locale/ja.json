@@ -700,5 +700,22 @@
   "simResetToast": "状態シミュレーションをリセットしました",
   "simPinContextLabel": "シミュレート状態",
   "auditCheckClipping": "テキスト切れ (WCAG 1.4.4 / 1.4.12)",
-  "dockMoreToolsTitle": "その他のツール"
+  "dockMoreToolsTitle": "その他のツール",
+  "wbUseTokenHint": "固定値を {token} ({val}) に置換",
+  "wbContrastFixedToast": "コントラストを修正 → {val}",
+  "wbContrastLargeMeta": "大きい文字 ({px}px) · AA ≥ 3.0",
+  "wbContrastNormalMeta": "標準 ({px}px) · AA ≥ 4.5",
+  "wbFixWithToken": "AA修正 ({tok})",
+  "wbFixContrastAA": "AA修正",
+  "wbContrastLiveTitle": "ライブWCAGコントラスト ({fg} / {bg})",
+  "wbTokensDetected": ":root トークン {n}件",
+  "wbToggleTracksTitle": "Flex / Grid トラックオーバーレイを切替",
+  "wbTracksOn": "トラック ON",
+  "wbTracksOff": "トラック OFF",
+  "wbWrap": "折返し",
+  "wbFlexDirWrap": "方向と折返し",
+  "wbGridColumns": "グリッド列",
+  "wbColGap": "列ギャップ",
+  "wbRowGap": "行ギャップ",
+  "wbJustifyItems": "項目を配置"
 }

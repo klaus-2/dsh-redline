@@ -35,6 +35,34 @@ export function parseColor(value) {
     }
     if ([r, g, b, a].every(Number.isFinite)) return { r, g, b, a: Math.max(0, Math.min(1, a)) };
   }
+
+  const h = /^hsla?\(\s*(-?[\d.]+)(?:deg)?\s*[,\s]\s*([\d.]+)%\s*[,\s]\s*([\d.]+)%(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(str);
+  if (h) {
+    const hue = (((parseFloat(h[1]) % 360) + 360) % 360) / 360;
+    const sat = Math.max(0, Math.min(1, parseFloat(h[2]) / 100));
+    const lig = Math.max(0, Math.min(1, parseFloat(h[3]) / 100));
+    let a = 1;
+    if (h[4] !== undefined) {
+      a = h[4].endsWith("%") ? parseFloat(h[4]) / 100 : parseFloat(h[4]);
+    }
+    if ([hue, sat, lig, a].every(Number.isFinite)) {
+      const q = lig < 0.5 ? lig * (1 + sat) : lig + sat - lig * sat;
+      const p = 2 * lig - q;
+      const hue2rgb = (t) => {
+        let tt = t;
+        if (tt < 0) tt += 1;
+        if (tt > 1) tt -= 1;
+        if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+        if (tt < 1 / 2) return q;
+        if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+        return p;
+      };
+      const r = Math.round((sat === 0 ? lig : hue2rgb(hue + 1 / 3)) * 255);
+      const g = Math.round((sat === 0 ? lig : hue2rgb(hue)) * 255);
+      const b = Math.round((sat === 0 ? lig : hue2rgb(hue - 1 / 3)) * 255);
+      return { r, g, b, a: Math.max(0, Math.min(1, a)) };
+    }
+  }
   return null;
 }
 
@@ -42,6 +70,23 @@ export function hexOf(color) {
   if (!color) return "#000000";
   const toHex = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
   return `#${toHex(color.r)}${toHex(color.g)}${toHex(color.b)}`;
+}
+
+export function colorDistanceRgb(a, b) {
+  const c1 = typeof a === "string" ? parseColor(a) : a;
+  const c2 = typeof b === "string" ? parseColor(b) : b;
+  if (!c1 || !c2) return Infinity;
+  const rMean = (c1.r + c2.r) / 2;
+  const dr = c1.r - c2.r;
+  const dg = c1.g - c2.g;
+  const db = c1.b - c2.b;
+  const dist = Math.sqrt(
+    (2 + rMean / 256) * dr * dr +
+    4 * dg * dg +
+    (2 + (255 - rMean) / 256) * db * db
+  );
+  const da = Math.abs((c1.a ?? 1) - (c2.a ?? 1)) * 255;
+  return Math.round((dist + da) * 100) / 100;
 }
 
 export function blendColor(base, target, amount) {
@@ -130,6 +175,57 @@ export function proposeContrastFix(textColorStr, bgColorStr, minRatio = 4.5) {
     after: hexOf(pick.color),
     ratioBefore: beforeRatio,
     ratioAfter: pick.ratio,
+  };
+}
+
+export function evaluateLiveContrast(fgInput, bgInput, options = {}) {
+  const rawFg = typeof fgInput === "string" ? parseColor(fgInput) : fgInput;
+  const rawBg = typeof bgInput === "string" ? parseColor(bgInput) : bgInput;
+  if (!rawFg || !rawBg) return null;
+
+  const opacity = Number.isFinite(Number(options.opacity))
+    ? Math.max(0, Math.min(1, Number(options.opacity)))
+    : 1;
+  const bg = rawBg.a < 1 ? compositeOver(rawBg, { r: 255, g: 255, b: 255, a: 1 }) : rawBg;
+  const fgWithOpacity = {
+    r: rawFg.r,
+    g: rawFg.g,
+    b: rawFg.b,
+    a: Math.max(0, Math.min(1, (rawFg.a ?? 1) * opacity)),
+  };
+  const effectiveFg = fgWithOpacity.a < 1 ? compositeOver(fgWithOpacity, bg) : fgWithOpacity;
+  const ratio = contrastRatio(effectiveFg, bg);
+  if (ratio === null) return null;
+
+  const fontSizePx = Number.isFinite(Number(options.fontSizePx)) ? Number(options.fontSizePx) : 14;
+  const fontWeight = Number.isFinite(Number(options.fontWeight)) ? Number(options.fontWeight) : 400;
+  const isLargeText = fontSizePx >= 24 || (fontSizePx >= 18.66 && fontWeight >= 700);
+  const thresholdAA = isLargeText ? 3.0 : 4.5;
+  const thresholdAAA = isLargeText ? 4.5 : 7.0;
+  const aaPass = ratio >= thresholdAA;
+  const aaaPass = ratio >= thresholdAAA;
+  const grade = aaaPass ? "AAA" : aaPass ? (isLargeText ? "AA Large" : "AA") : "Fail";
+
+  const fgHex = hexOf(effectiveFg);
+  const bgHex = hexOf(bg);
+  const fixAA = !aaPass ? proposeContrastFix(fgHex, bgHex, thresholdAA) : null;
+  const fixAAA = !aaaPass ? proposeContrastFix(fgHex, bgHex, thresholdAAA) : null;
+
+  return {
+    ratio,
+    ratioText: `${ratio.toFixed(2)}:1`,
+    fgHex,
+    bgHex,
+    fontSizePx,
+    fontWeight,
+    isLargeText,
+    thresholdAA,
+    thresholdAAA,
+    aaPass,
+    aaaPass,
+    grade,
+    fixAA,
+    fixAAA,
   };
 }
 

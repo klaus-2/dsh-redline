@@ -9,9 +9,12 @@ import {
   gapBandsFor,
   measureBetween,
 } from "../core/geometry.js";
+import { computeGridTrackOverlay, computeFlexOverlay } from "../core/workbench-engine.js";
+import { createFrameScheduler } from "../core/raf.js";
 
 export function createReticle(root) {
   const layer = el("div", { class: "rl-reticle-layer" });
+  const layoutBox = el("div", { class: "rl-layout-overlay" });
   const bandsBox = el("div");
   const guidesBox = el("div");
   const groupBox = el("div");
@@ -23,12 +26,270 @@ export function createReticle(root) {
   ]);
   const loupe = el("div", { class: "rl-loupe", style: { display: "none" } });
 
+  layer.appendChild(layoutBox);
   layer.appendChild(bandsBox);
   layer.appendChild(groupBox);
   layer.appendChild(reticle);
   layer.appendChild(guidesBox);
   layer.appendChild(loupe);
   root.appendChild(layer);
+
+  let activeLayoutTarget = null;
+  let layoutListenersBound = false;
+
+  const layoutScheduler = createFrameScheduler(() => {
+    if (activeLayoutTarget) renderLayoutOverlayNow(activeLayoutTarget);
+  }, 60);
+
+  function onLayoutViewportChange() {
+    if (activeLayoutTarget) layoutScheduler.schedule();
+  }
+
+  function bindLayoutListeners() {
+    if (layoutListenersBound) return;
+    layoutListenersBound = true;
+    window.addEventListener("scroll", onLayoutViewportChange, { passive: true, capture: true });
+    window.addEventListener("resize", onLayoutViewportChange, { passive: true });
+  }
+
+  function unbindLayoutListeners() {
+    if (!layoutListenersBound) return;
+    layoutListenersBound = false;
+    window.removeEventListener("scroll", onLayoutViewportChange, true);
+    window.removeEventListener("resize", onLayoutViewportChange);
+    layoutScheduler.cancel();
+  }
+
+  function clearLayoutOverlay() {
+    activeLayoutTarget = null;
+    unbindLayoutListeners();
+    clear(layoutBox);
+  }
+
+  function renderLayoutOverlayNow(target) {
+    clear(layoutBox);
+    if (!target || !target.isConnected || typeof target.getBoundingClientRect !== "function") {
+      return false;
+    }
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    const cs = window.getComputedStyle(target);
+    if (!cs) return false;
+    const disp = String(cs.display || "").toLowerCase();
+    const isGrid = disp === "grid" || disp === "inline-grid";
+    const isFlex = disp === "flex" || disp === "inline-flex";
+    if (!isGrid && !isFlex) return false;
+
+    const styles = {
+      gridTemplateColumns: cs.gridTemplateColumns,
+      gridTemplateRows: cs.gridTemplateRows,
+      flexDirection: cs.flexDirection,
+      flexWrap: cs.flexWrap,
+      justifyContent: cs.justifyContent,
+      alignItems: cs.alignItems,
+      gap: cs.gap,
+      columnGap: cs.columnGap,
+      rowGap: cs.rowGap,
+      paddingTop: cs.paddingTop,
+      paddingRight: cs.paddingRight,
+      paddingBottom: cs.paddingBottom,
+      paddingLeft: cs.paddingLeft,
+      borderTopWidth: cs.borderTopWidth,
+      borderRightWidth: cs.borderRightWidth,
+      borderBottomWidth: cs.borderBottomWidth,
+      borderLeftWidth: cs.borderLeftWidth,
+    };
+
+    const summaryTop = rect.top > 28 ? Math.round(rect.top - 24) : Math.round(rect.top + 4);
+    const summaryLeft = Math.max(8, Math.min(window.innerWidth - 260, Math.round(rect.left)));
+
+    if (isGrid) {
+      const data = computeGridTrackOverlay(rect, styles);
+      if (!data) return false;
+
+      layoutBox.appendChild(
+        el("div", {
+          class: "rl-lo-frame is-grid",
+          style: {
+            left: `${Math.round(rect.left)}px`,
+            top: `${Math.round(rect.top)}px`,
+            width: `${Math.round(rect.width)}px`,
+            height: `${Math.round(rect.height)}px`,
+          },
+        })
+      );
+
+      for (const col of data.columns) {
+        if (col.width < 2 || col.height < 2) continue;
+        const badgeText = col.width >= 68 ? `${col.index} · ${col.sizePx}px` : String(col.index);
+        layoutBox.appendChild(
+          el("div", {
+            class: "rl-lo-track is-col",
+            style: {
+              left: `${col.left}px`,
+              top: `${col.top}px`,
+              width: `${col.width}px`,
+              height: `${col.height}px`,
+            },
+          }, [
+            col.width >= 26
+              ? el("span", { class: "rl-lo-track-badge is-col", text: badgeText })
+              : null,
+          ])
+        );
+      }
+
+      if (data.rows.length > 1) {
+        for (const row of data.rows) {
+          if (row.height < 2 || row.width < 2) continue;
+          layoutBox.appendChild(
+            el("div", {
+              class: "rl-lo-track is-row",
+              style: {
+                left: `${row.left}px`,
+                top: `${row.top}px`,
+                width: `${row.width}px`,
+                height: `${row.height}px`,
+              },
+            }, [
+              row.height >= 26
+                ? el("span", { class: "rl-lo-track-badge is-row", text: `R${row.index} · ${row.sizePx}px` })
+                : null,
+            ])
+          );
+        }
+      }
+
+      for (const g of data.colGaps) {
+        layoutBox.appendChild(
+          el("div", {
+            class: "rl-lo-gap is-grid",
+            text: g.width >= 16 && g.height >= 16 ? `${g.gapPx}` : "",
+            style: {
+              left: `${g.left}px`,
+              top: `${g.top}px`,
+              width: `${g.width}px`,
+              height: `${g.height}px`,
+            },
+          })
+        );
+      }
+
+      for (const g of data.rowGaps) {
+        layoutBox.appendChild(
+          el("div", {
+            class: "rl-lo-gap is-grid",
+            text: g.height >= 14 && g.width >= 24 ? `${g.gapPx}` : "",
+            style: {
+              left: `${g.left}px`,
+              top: `${g.top}px`,
+              width: `${g.width}px`,
+              height: `${g.height}px`,
+            },
+          })
+        );
+      }
+
+      layoutBox.appendChild(
+        el("div", {
+          class: "rl-lo-summary is-grid",
+          text: data.summary,
+          style: { left: `${summaryLeft}px`, top: `${summaryTop}px` },
+        })
+      );
+      return true;
+    }
+
+    // Flex container overlay
+    const childRects = Array.from(target.children || [])
+      .filter((ch) => ch && ch.nodeType === 1 && typeof ch.getBoundingClientRect === "function")
+      .map((ch) => ch.getBoundingClientRect());
+    const data = computeFlexOverlay(rect, childRects, styles);
+    if (!data) return false;
+
+    layoutBox.appendChild(
+      el("div", {
+        class: "rl-lo-frame is-flex",
+        style: {
+          left: `${Math.round(rect.left)}px`,
+          top: `${Math.round(rect.top)}px`,
+          width: `${Math.round(rect.width)}px`,
+          height: `${Math.round(rect.height)}px`,
+        },
+      })
+    );
+
+    if (data.crossLine) {
+      layoutBox.appendChild(
+        el("div", {
+          class: `rl-lo-axis-line is-${data.crossLine.orientation}`,
+          style: {
+            left: `${data.crossLine.left}px`,
+            top: `${data.crossLine.top}px`,
+            width: `${Math.max(1, data.crossLine.width)}px`,
+            height: `${Math.max(1, data.crossLine.height)}px`,
+          },
+        })
+      );
+    }
+
+    for (const item of data.items) {
+      layoutBox.appendChild(
+        el("div", {
+          class: "rl-lo-flex-item",
+          style: {
+            left: `${item.left}px`,
+            top: `${item.top}px`,
+            width: `${item.width}px`,
+            height: `${item.height}px`,
+          },
+        })
+      );
+    }
+
+    for (const g of data.gaps) {
+      const showLbl = (g.width >= 14 && g.height >= 12) || (g.height >= 14 && g.width >= 12);
+      layoutBox.appendChild(
+        el("div", {
+          class: "rl-lo-gap is-flex",
+          text: showLbl ? `${g.gapPx}` : "",
+          style: {
+            left: `${g.left}px`,
+            top: `${g.top}px`,
+            width: `${g.width}px`,
+            height: `${g.height}px`,
+          },
+        })
+      );
+    }
+
+    const alignTag =
+      data.alignItems && data.alignItems !== "normal" ? ` · ${data.alignItems}` : "";
+    layoutBox.appendChild(
+      el("div", {
+        class: "rl-lo-summary is-flex",
+        text: `${data.summary}${alignTag}`,
+        style: { left: `${summaryLeft}px`, top: `${summaryTop}px` },
+      })
+    );
+    return true;
+  }
+
+  function showLayoutOverlay(target) {
+    if (!target || !target.isConnected) {
+      clearLayoutOverlay();
+      return false;
+    }
+    activeLayoutTarget = target;
+    bindLayoutListeners();
+    return renderLayoutOverlayNow(target);
+  }
+
+  function refreshLayoutOverlay() {
+    if (!activeLayoutTarget) return false;
+    return renderLayoutOverlayNow(activeLayoutTarget);
+  }
 
   function hide() {
     reticle.style.display = "none";
@@ -200,9 +461,13 @@ export function createReticle(root) {
   return {
     showHover,
     hide,
+    showLayoutOverlay,
+    refreshLayoutOverlay,
+    clearLayoutOverlay,
     renderGroupSelection,
     pulseElement,
     destroy() {
+      clearLayoutOverlay();
       layer.remove();
     },
   };
