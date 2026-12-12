@@ -26,11 +26,12 @@ import {
   normalizeRedactionRegions,
   buildSketchPayloadSummary,
 } from "../core/draw-snap.js";
+import { captureViewportBackdrop, pickPointAt } from "../core/capture.js";
 
 const SHAPE_IDS = new Set(SHAPE_DEFS.map((s) => s.id));
 const SNAP_TOOLS = new Set(["line", "arrow", "stepArrow", "rect", "ellipse", "redact", "step"]);
 
-export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
+export function createDrawStudio(root, { store, t, actions, apiBase = "", onSend, onClose }) {
   const doc = createDrawDocument();
   let canvas = null;
   let ctx = null;
@@ -60,6 +61,9 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
   let snapCacheScrollX = -1;
   let snapCacheScrollY = -1;
   let activeSnap = null;
+  let pixelBackdrop = null;
+  let pixelBackdropToken = 0;
+  let backdropScrollTimer = null;
 
   let draftItem = null;
   let draftAngleDeg = null;
@@ -69,6 +73,46 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
   let dragOrigItem = null;
 
   let openMenuAnchor = null;
+
+  function ensurePixelBackdrop(force = false) {
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (
+      !force &&
+      pixelBackdrop &&
+      pixelBackdrop.scrollX === sx &&
+      pixelBackdrop.scrollY === sy &&
+      pixelBackdrop.width === w &&
+      pixelBackdrop.height === h
+    ) {
+      return;
+    }
+    const token = ++pixelBackdropToken;
+    void captureViewportBackdrop({ apiBase, scale: 0.35 }).then((snap) => {
+      if (token !== pixelBackdropToken || !snap) return;
+      pixelBackdrop = snap;
+      scheduleRedraw();
+    });
+  }
+
+  function samplePaletteAtClient(clientX, clientY) {
+    try {
+      const node = pickPointAt(clientX, clientY, document);
+      if (!node) return null;
+      const cs = window.getComputedStyle(node);
+      let bg = cs?.backgroundColor || "";
+      let cur = node.parentElement;
+      while (cur && (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)")) {
+        bg = window.getComputedStyle(cur)?.backgroundColor || "";
+        cur = cur.parentElement;
+      }
+      return { bg, ink: cs?.color || "" };
+    } catch {
+      return null;
+    }
+  }
 
   function refreshSnapTargets(force = false) {
     const sx = window.scrollX || 0;
@@ -150,10 +194,11 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
       renderDrawItem(ctx, item, {
         selected: isEditing && !forComposite && item.id === selId,
         forComposite,
+        pixelBackdrop,
       });
     }
     if (isEditing && !forComposite && draftItem) {
-      renderDrawItem(ctx, draftItem, { selected: false, forComposite: false });
+      renderDrawItem(ctx, draftItem, { selected: false, forComposite: false, pixelBackdrop });
       if (typeof draftAngleDeg === "number" && (draftItem.type === "line" || draftItem.type === "arrow" || draftItem.type === "stepArrow")) {
         ctx.save();
         const label = `${draftAngleDeg}°`;
@@ -531,7 +576,18 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
         width: activeWidth,
       };
     } else if (activeTool === "redact") {
-      draftItem = { type: "redact", x: sx, y: sy, w: 0, h: 0, redactMode, color: activeColor, width: activeWidth };
+      ensurePixelBackdrop(false);
+      draftItem = {
+        type: "redact",
+        x: sx,
+        y: sy,
+        w: 0,
+        h: 0,
+        redactMode,
+        samplePalette: samplePaletteAtClient(ev.clientX, ev.clientY),
+        color: activeColor,
+        width: activeWidth,
+      };
     } else if (activeTool === "rect" || activeTool === "ellipse") {
       draftItem = { type: activeTool, x: sx, y: sy, w: 0, h: 0, color: activeColor, width: activeWidth };
     }
@@ -1250,16 +1306,29 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     redraw();
   }
 
+  function onViewportScrollForBackdrop() {
+    if (!isEditing) return;
+    if (backdropScrollTimer !== null) clearTimeout(backdropScrollTimer);
+    backdropScrollTimer = setTimeout(() => {
+      backdropScrollTimer = null;
+      if (isEditing && (activeTool === "redact" || doc.getItems().some((it) => it.type === "redact"))) {
+        ensurePixelBackdrop(true);
+      }
+    }, 140);
+  }
+
   function open() {
     if (isEditing) return;
     isEditing = true;
     ensureCanvas();
     refreshSnapTargets(true);
+    ensurePixelBackdrop(true);
     canvas.classList.remove("is-passive");
     canvas.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", onViewportScrollForBackdrop, { passive: true });
 
     barWrap = el("div", { class: "rl-draw-wrap" });
     barInner = el("div", { class: "rl-draw-inner" });
@@ -1341,6 +1410,11 @@ export function createDrawStudio(root, { store, t, actions, onSend, onClose }) {
     window.removeEventListener("pointermove", onPointerMove, true);
     window.removeEventListener("pointerup", onPointerUp, true);
     window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("scroll", onViewportScrollForBackdrop);
+    if (backdropScrollTimer !== null) {
+      clearTimeout(backdropScrollTimer);
+      backdropScrollTimer = null;
+    }
     redrawScheduler.cancel();
     syncCanvasVisibility();
   }

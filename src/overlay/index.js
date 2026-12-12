@@ -1010,6 +1010,7 @@ export function bootRedlineOverlay({ cssText = "", locales = {} } = {}) {
     store,
     t,
     actions,
+    apiBase: cfg.apiBase || "",
     onSend: async (sketch) => {
       try {
         await submitSketchAsAnnotation(sketch);

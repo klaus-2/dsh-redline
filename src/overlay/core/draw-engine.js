@@ -1,4 +1,9 @@
 import { snapAngle } from "./geometry.js";
+import {
+  computePixelCellSize,
+  renderPixelatedMosaicFromSource,
+  renderPixelatedFallback,
+} from "./draw-snap.js";
 
 export const SHAPE_DEFS = Object.freeze([
   { id: "line", icon: "line", labelKey: "drawLine", fallback: "Line" },
@@ -414,7 +419,7 @@ export function renderDrawItem(ctx, item, opts = {}) {
       // Draw only a subtle crisp privacy frame on the overlay composite layer.
       ctx.save();
       drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 5);
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.22)";
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -425,36 +430,47 @@ export function renderDrawItem(ctx, item, opts = {}) {
       if (item.redactMode === "solid") {
         ctx.fillStyle = "#0e1016";
         ctx.fillRect(b.x, b.y, b.w, b.h);
+        if (b.w >= 52 && b.h >= 18) {
+          ctx.fillStyle = "rgba(243, 242, 238, 0.72)";
+          ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("REDACTED", b.x + b.w / 2, b.y + b.h / 2);
+        }
       } else {
-        // Live high-opacity mosaic censorship preview over the DOM
-        const tile = 9;
-        const cols = Math.ceil(b.w / tile);
-        const rows = Math.ceil(b.h / tile);
-        for (let r = 0; r < rows; r += 1) {
-          for (let c = 0; c < cols; c += 1) {
-            const hash = ((r * 37 + c * 17) ^ (r + c)) % 4;
-            ctx.fillStyle =
-              hash === 0 ? "#12151e" :
-              hash === 1 ? "#202636" :
-              hash === 2 ? "#181c28" :
-              "#2a3144";
-            ctx.fillRect(b.x + c * tile, b.y + r * tile, tile, tile);
+        // Real-color live pixelized mosaic using the cached viewport backdrop (with instant adaptive fallback)
+        const backdrop = opts.pixelBackdrop;
+        let renderedReal = false;
+        if (backdrop && backdrop.canvas && backdrop.scale > 0) {
+          const sx = (b.x - backdrop.scrollX) * backdrop.scale;
+          const sy = (b.y - backdrop.scrollY) * backdrop.scale;
+          const sw = b.w * backdrop.scale;
+          const sh = b.h * backdrop.scale;
+          const clampedX = Math.max(0, Math.min(backdrop.canvas.width - 1, sx));
+          const clampedY = Math.max(0, Math.min(backdrop.canvas.height - 1, sy));
+          const clampedW = Math.min(backdrop.canvas.width - clampedX, sw - Math.max(0, clampedX - sx));
+          const clampedH = Math.min(backdrop.canvas.height - clampedY, sh - Math.max(0, clampedY - sy));
+          if (clampedW >= 1 && clampedH >= 1) {
+            const cellPx = computePixelCellSize(b.w, b.h, 1);
+            renderedReal = renderPixelatedMosaicFromSource(
+              ctx,
+              backdrop.canvas,
+              { x: clampedX, y: clampedY, w: clampedW, h: clampedH },
+              { x: b.x, y: b.y, w: b.w, h: b.h },
+              cellPx
+            );
           }
         }
-      }
-      if (b.w >= 52 && b.h >= 18) {
-        ctx.fillStyle = "rgba(243, 242, 238, 0.72)";
-        ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(item.redactMode === "solid" ? "REDACTED" : "BLUR", b.x + b.w / 2, b.y + b.h / 2);
+        if (!renderedReal) {
+          renderPixelatedFallback(ctx, b.x, b.y, b.w, b.h, item.samplePalette || null);
+        }
       }
       ctx.restore();
       ctx.save();
       drawRoundedRectPath(ctx, b.x, b.y, b.w, b.h, 6);
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.7)";
-      ctx.lineWidth = 1.25;
-      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = opts.selected ? "rgba(56, 189, 248, 0.85)" : "rgba(15, 23, 42, 0.28)";
+      ctx.lineWidth = opts.selected ? 1.5 : 1;
+      if (item.redactMode === "solid" || opts.selected) ctx.setLineDash([4, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.restore();

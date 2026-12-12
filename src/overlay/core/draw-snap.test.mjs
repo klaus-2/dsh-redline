@@ -4,6 +4,8 @@ import {
   findBestDomSnap,
   findTargetContainingPoint,
   normalizeRedactionRegions,
+  computePixelCellSize,
+  renderPixelatedFallback,
   applyRedactionsToCanvas,
   buildSketchPayloadSummary,
 } from "./draw-snap.js";
@@ -107,6 +109,9 @@ test("applyRedactionsToCanvas destroys pixels for both solid and mosaic regions"
     save() {},
     restore() {},
     beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
     rect(...args) { ops.push(["rect", args]); },
     clip() {},
     fillRect(...args) { ops.push(["fillRect", args]); },
@@ -137,6 +142,28 @@ test("applyRedactionsToCanvas destroys pixels for both solid and mosaic regions"
   assert.equal(applied, 2);
   assert.ok(ops.some(([op]) => op === "fillRect"));
   assert.ok(ops.some(([op, val]) => op === "fillText" && val === "REDACTED"));
+
+  // Adaptive pixel cell sizing: compact 24px token -> 8px square cells; large 120px card -> 11px
+  assert.equal(computePixelCellSize(160, 24, 1), 8);
+  assert.equal(computePixelCellSize(320, 48, 2), 16);
+  assert.equal(computePixelCellSize(300, 120, 1), 11);
+
+  const filledCells = [];
+  const fbCtx = {
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    fillRect(x, y, w, h) { filledCells.push({ x, y, w, h, color: this.fillStyle }); },
+  };
+  renderPixelatedFallback(fbCtx, 0, 0, 80, 24, { bg: "rgb(255, 255, 255)", ink: "rgb(20, 22, 27)" });
+  assert.ok(filledCells.length >= 24);
+  assert.ok(new Set(filledCells.map((c) => c.color)).size >= 3);
 });
 
 test("buildSketchPayloadSummary emits sorted numbered items with selectors and redaction count", () => {

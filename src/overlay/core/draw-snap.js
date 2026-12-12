@@ -315,7 +315,131 @@ export function normalizeRedactionRegions(items, viewport = {}) {
 }
 
 /**
- * Irreversibly pixelates (mosaic + blur quantization) or blacks out sensitive regions
+ * Computes an adaptive square mosaic cell size (in target pixels) so compact tokens/emails
+ * show 3-4+ crisp rows of chunky square pixels while larger cards get bold 9-11px blocks.
+ */
+export function computePixelCellSize(w, h, scale = 1) {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const minCssDim = Math.min(Math.abs(w || 0), Math.abs(h || 0)) / s;
+  const cssCell = Math.max(6, Math.min(11, Math.round(minCssDim / 3.2)));
+  return Math.max(5, Math.round(cssCell * s));
+}
+
+/**
+ * Renders a crisp, color-true pixelated mosaic block effect from a source canvas into `ctx`.
+ * Downsamples with area averaging then scales back nearest-neighbor with subtle pixel seams.
+ */
+export function renderPixelatedMosaicFromSource(ctx, sourceCanvas, srcRect, dstRect, cellPx) {
+  if (!ctx || !sourceCanvas || !srcRect || !dstRect) return false;
+  const dw = Math.max(1, Math.round(dstRect.w));
+  const dh = Math.max(1, Math.round(dstRect.h));
+  const sw = Math.max(1, srcRect.w);
+  const sh = Math.max(1, srcRect.h);
+  const cell = Math.max(4, Math.round(cellPx || 8));
+  const cols = Math.max(2, Math.round(dw / cell));
+  const rows = Math.max(2, Math.round(dh / cell));
+
+  const off = typeof document !== "undefined" ? document.createElement("canvas") : null;
+  if (!off) return false;
+  off.width = cols;
+  off.height = rows;
+  const octx = off.getContext("2d");
+  if (!octx) return false;
+
+  octx.imageSmoothingEnabled = true;
+  if ("imageSmoothingQuality" in octx) octx.imageSmoothingQuality = "medium";
+  octx.drawImage(sourceCanvas, srcRect.x, srcRect.y, sw, sh, 0, 0, cols, rows);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(off, 0, 0, cols, rows, dstRect.x, dstRect.y, dw, dh);
+
+  // Subtle crisp 1px pixel lattice seams so square mosaic cells read clearly even over light/flat areas
+  const stepX = dw / cols;
+  const stepY = dh / rows;
+  if (stepX >= 5 && stepY >= 5) {
+    ctx.strokeStyle = "rgba(15, 23, 42, 0.08)";
+    ctx.lineWidth = Math.max(0.75, Math.min(1.5, cell * 0.1));
+    ctx.beginPath();
+    for (let c = 1; c < cols; c += 1) {
+      const gx = dstRect.x + Math.round(c * stepX) + 0.5;
+      ctx.moveTo(gx, dstRect.y);
+      ctx.lineTo(gx, dstRect.y + dh);
+    }
+    for (let r = 1; r < rows; r += 1) {
+      const gy = dstRect.y + Math.round(r * stepY) + 0.5;
+      ctx.moveTo(dstRect.x, gy);
+      ctx.lineTo(dstRect.x + dw, gy);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+  return true;
+}
+
+function parseRgbCss(str, fallback) {
+  if (typeof str !== "string") return fallback;
+  const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  if (!m) return fallback;
+  const a = m[4] !== undefined ? Number(m[4]) : 1;
+  if (!Number.isFinite(a) || a < 0.05) return fallback;
+  return [Math.round(Number(m[1])), Math.round(Number(m[2])), Math.round(Number(m[3]))];
+}
+
+function mixRgb(a, b, t) {
+  const k = Math.max(0, Math.min(1, t));
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * k)}, ${Math.round(a[1] + (b[1] - a[1]) * k)}, ${Math.round(a[2] + (b[2] - a[2]) * k)})`;
+}
+
+/**
+ * Instant 0ms pixel-mosaic preview synthesized from the underlying element's real surface & ink
+ * colors while the viewport pixel backdrop warms up.
+ */
+export function renderPixelatedFallback(ctx, x, y, w, h, palette = null) {
+  if (!ctx || w < 2 || h < 2) return;
+  const bg = parseRgbCss(palette?.bg, [242, 240, 234]);
+  const ink = parseRgbCss(palette?.ink, [42, 46, 58]);
+  const cell = computePixelCellSize(w, h, 1);
+  const cols = Math.max(2, Math.ceil(w / cell));
+  const rows = Math.max(2, Math.ceil(h / cell));
+  const tones = [
+    mixRgb(bg, ink, 0.06),
+    mixRgb(bg, ink, 0.16),
+    mixRgb(bg, ink, 0.30),
+    mixRgb(bg, ink, 0.48),
+    mixRgb(bg, ink, 0.22),
+  ];
+
+  ctx.save();
+  for (let r = 0; r < rows; r += 1) {
+    // Slightly higher ink density in the middle rows to mimic redacted text pixels
+    const centerRowBoost = rows >= 3 && r > 0 && r < rows - 1 ? 1 : 0;
+    for (let c = 0; c < cols; c += 1) {
+      const hVal = Math.abs(((r * 53 + c * 29 + centerRowBoost * 11) ^ (r * 7 + c * 13))) % tones.length;
+      const toneIdx = centerRowBoost && hVal === 0 ? 3 : hVal;
+      ctx.fillStyle = tones[toneIdx];
+      ctx.fillRect(x + c * cell, y + r * cell, cell, cell);
+    }
+  }
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.08)";
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  for (let c = 1; c < cols; c += 1) {
+    const gx = x + c * cell + 0.5;
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + h);
+  }
+  for (let r = 1; r < rows; r += 1) {
+    const gy = y + r * cell + 0.5;
+    ctx.moveTo(x, gy);
+    ctx.lineTo(x + w, gy);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Irreversibly pixelates (crisp color-true square mosaic) or blacks out sensitive regions
  * directly on a captured HTMLCanvasElement before exporting JPEG/PNG to the agent.
  */
 export function applyRedactionsToCanvas(canvas, regions, scale = 1) {
@@ -347,30 +471,19 @@ export function applyRedactionsToCanvas(canvas, regions, scale = 1) {
         ctx.fillText("REDACTED", rx + rw / 2, ry + rh / 2);
       }
     } else {
-      // Irreversible mosaic pixelation: downsample into a coarse pixel grid then scale back nearest-neighbor
-      const block = Math.max(8, Math.round(10 * s));
-      const smallW = Math.max(2, Math.ceil(rw / block));
-      const smallH = Math.max(2, Math.ceil(rh / block));
-      const off = typeof document !== "undefined" ? document.createElement("canvas") : null;
-      if (off) {
-        off.width = smallW;
-        off.height = smallH;
-        const octx = off.getContext("2d");
-        if (octx) {
-          octx.imageSmoothingEnabled = true;
-          octx.drawImage(canvas, rx, ry, rw, rh, 0, 0, smallW, smallH);
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(off, 0, 0, smallW, smallH, rx, ry, rw, rh);
-          // Light privacy veil to soften high-contrast edges further
-          ctx.fillStyle = "rgba(15, 17, 23, 0.18)";
-          ctx.fillRect(rx, ry, rw, rh);
-        }
-      } else {
-        ctx.fillStyle = "#181b24";
-        ctx.fillRect(rx, ry, rw, rh);
+      const cellPx = computePixelCellSize(rw, rh, s);
+      const rendered = renderPixelatedMosaicFromSource(
+        ctx,
+        canvas,
+        { x: rx, y: ry, w: rw, h: rh },
+        { x: rx, y: ry, w: rw, h: rh },
+        cellPx
+      );
+      if (!rendered) {
+        renderPixelatedFallback(ctx, rx, ry, rw, rh);
       }
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
-      ctx.lineWidth = Math.max(1, Math.round(s));
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.22)";
+      ctx.lineWidth = Math.max(1, Math.round(s * 0.8));
       ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
     }
     ctx.restore();

@@ -312,6 +312,61 @@ export async function captureViewportWithSketch(sketchDataUrl, options = {}) {
   }
 }
 
+export async function captureViewportBackdrop(options = {}) {
+  if (typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") return null;
+  const apiBase = options.apiBase || "";
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4500;
+  const h2c = await loadHtml2Canvas(apiBase);
+  if (!h2c) return null;
+
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const scrollX = window.scrollX || 0;
+  const scrollY = window.scrollY || 0;
+  if (width <= 0 || height <= 0) return null;
+
+  const resolvedBg = (() => {
+    try {
+      const bodyBg = window.getComputedStyle(document.body)?.backgroundColor;
+      if (bodyBg && bodyBg !== "rgba(0, 0, 0, 0)" && bodyBg !== "transparent") return bodyBg;
+      const docBg = window.getComputedStyle(document.documentElement)?.backgroundColor;
+      if (docBg && docBg !== "rgba(0, 0, 0, 0)" && docBg !== "transparent") return docBg;
+    } catch {
+    }
+    return "#ffffff";
+  })();
+
+  const targetScale = Number.isFinite(options.scale) ? options.scale : 0.35;
+  const renderTask = h2c(document.body, {
+    x: scrollX,
+    y: scrollY,
+    width,
+    height,
+    windowWidth: width,
+    windowHeight: height,
+    scrollX: 0,
+    scrollY: 0,
+    scale: targetScale,
+    useCORS: true,
+    allowTaint: false,
+    logging: false,
+    backgroundColor: resolvedBg,
+    ignoreElements: (node) => isOverlayNode(node),
+  });
+
+  const outcome = await raceWithTimeout(renderTask, timeoutMs);
+  if (outcome.status !== "ok" || !outcome.value) return null;
+  const canvas = outcome.value;
+  return {
+    canvas,
+    scrollX,
+    scrollY,
+    width,
+    height,
+    scale: canvas.width / width,
+  };
+}
+
 export function pickPointAt(x, y, doc = globalThis.document) {
   if (!doc || typeof doc.elementsFromPoint !== "function") return null;
   const list = doc.elementsFromPoint(x, y);
